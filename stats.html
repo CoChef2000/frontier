@@ -30,6 +30,33 @@
   th { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #6b5a44; font-weight: 600; }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   .err { margin-top: 16px; padding: 10px 12px; border: 1px solid #c9897a; background: #f7e3dc; border-radius: 4px; display: none; }
+  .admin { margin-top: 30px; border-top: 2px solid var(--ink); padding-top: 14px; }
+  .admin h2 { border: none; margin-top: 0; }
+  .login { display: grid; gap: 8px; max-width: 320px; }
+  .login input { font: 16px Georgia, serif; padding: 8px; border: 1px solid var(--line); border-radius: 4px; background: #fbf6ea; }
+  .btn { font: 600 15px Georgia, serif; padding: 9px 14px; border: none; border-radius: 4px; background: var(--accent); color: #fbf3e1; cursor: pointer; }
+  .btn.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+  .msg { color: var(--accent); font-size: 14px; min-height: 1.2em; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 640px) { .cols { grid-template-columns: 1fr; } }
+  .group { border: 1px solid var(--line); border-radius: 4px; background: #fbf6ea; padding: 10px 12px; }
+  .group h3 { margin: 0 0 8px; font-size: 16px; display: flex; justify-content: space-between; }
+  .group h3 span { color: var(--good); }
+  .who { padding: 7px 0; border-top: 1px solid #e3d6bb; }
+  .who:first-of-type { border-top: none; }
+  .who .n { font-weight: 700; }
+  .who a.n { color: var(--accent); cursor: pointer; text-decoration: underline; }
+  .who .d { font-size: 13px; color: #6b5a44; }
+  .tag { display: inline-block; font: 600 12px ui-monospace, Menlo, monospace; background: #e9dfc8; border-radius: 3px; padding: 1px 5px; margin-right: 4px; }
+  .empty { color: #6b5a44; font-style: italic; font-size: 14px; }
+  .modal { position: fixed; inset: 0; background: rgba(42,33,24,.45); display: none; align-items: flex-start; justify-content: center; padding: 30px 12px; overflow: auto; }
+  .modal.on { display: flex; }
+  .card { background: var(--paper); border-radius: 6px; max-width: 640px; width: 100%; padding: 18px 18px 22px; box-shadow: 0 10px 40px rgba(0,0,0,.35); }
+  .card h2 { margin: 0 0 4px; border: none; font-size: 22px; }
+  .card .x { float: right; }
+  .ach { display: flex; flex-wrap: wrap; gap: 6px; }
+  .ach span { background: #9c2f22; color: #fbf3e1; font-size: 12.5px; border-radius: 3px; padding: 2px 7px; }
+  details.all summary { cursor: pointer; margin-top: 14px; }
   .foot { margin-top: 26px; font-size: 13px; color: #6b5a44; }
 </style>
 </head>
@@ -52,7 +79,28 @@
     <thead><tr><th>Version</th><th>Plattform</th><th class="num">gerade</th><th class="num">Geräte</th></tr></thead>
     <tbody id="vers"></tbody>
   </table>
-  <div class="foot">„Spielen gerade“ = in den letzten 2 Minuten gemeldet. Jedes Gerät zählt einmal (anonyme Kennung, kein Name). Aktualisiert sich alle 30 Sekunden.</div>
+  <section class="admin">
+    <h2>Wer ist online <small id="ad-upd" style="font-weight:normal;color:#6b5a44;font-size:13px"></small></h2>
+    <div id="ad-login">
+      <p style="margin-top:0;font-size:14px;color:#6b5a44">Nur für Admins. Melde dich mit deinem Frontier-Konto an.</p>
+      <form class="login" id="ad-form">
+        <input id="ad-user" placeholder="Benutzername" autocomplete="username" autocapitalize="off">
+        <input id="ad-pass" type="password" placeholder="Passwort" autocomplete="current-password">
+        <button class="btn" type="submit">Anmelden</button>
+        <div class="msg" id="ad-msg"></div>
+      </form>
+    </div>
+    <div id="ad-main" style="display:none">
+      <div class="cols">
+        <div class="group"><h3>Registriert <span id="ad-nreg">0</span></h3><div id="ad-reg"></div></div>
+        <div class="group"><h3>Namenlos <span id="ad-nanon">0</span></h3><div id="ad-anon"></div></div>
+      </div>
+      <details class="all"><summary>Alle Konten (<span id="ad-nacc">0</span>)</summary><table><thead><tr><th>Name</th><th>dabei seit</th><th>zuletzt</th><th class="num">Partien</th><th class="num">Siege</th></tr></thead><tbody id="ad-acc"></tbody></table></details>
+      <p><button class="btn ghost" id="ad-logout">Admin abmelden</button></p>
+    </div>
+  </section>
+  <div class="modal" id="pf"><div class="card" id="pf-card"></div></div>
+  <div class="foot">„Spielen gerade“ = in den letzten 2 Minuten gemeldet. Jedes Gerät zählt einmal (anonyme Kennung, kein Name). Zahlen alle 30 Sekunden, „Wer ist online“ alle 15 Sekunden aktualisiert. Namenlose Geräte haben nur eine zufällige Kurzkennung (#A3F2), keine IP-Adresse.</div>
 </main>
 <script>
 const URL_ = 'https://gxrenecvhgnmihajdcyt.supabase.co/rest/v1/rpc/device_stats';
@@ -91,6 +139,69 @@ async function load() {
 }
 load();
 setInterval(load, 30000);
+
+// --- Admin: wer ist online ---
+const RPC = (fn, args) => fetch(`https://gxrenecvhgnmihajdcyt.supabase.co/rest/v1/rpc/${fn}`, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(args), cache: 'no-store' })
+  .then(async (r) => { const t = await r.text(); let b = null; try { b = t ? JSON.parse(t) : null; } catch { b = t; }
+    if (!r.ok) throw new Error((b && b.message) || (r.status === 404 ? 'not_set_up' : `http_${r.status}`));
+    if (b && typeof b === 'object' && b.error) throw new Error(b.error); return b; });
+const ACH = { erster_sieg: 'Erster Sieg', meister: 'Meister', serie3: 'Siegesserie', serie5: 'Unaufhaltsam', serie10: 'Legende', blitzsieg: 'Blitzsieg', welteroberer: 'Welteroberer', gegen_alle: 'Gegen alle', grossreich: 'Großreich', veteran: 'Veteran', feldherr: 'Feldherr', admiral: 'Admiral', fliegerass: 'Fliegerass', atommacht: 'Atommacht', grossangriff: 'Großangriff', baumeister: 'Baumeister', verraeter: 'Verräter' };
+const MAPS = { europe: 'Europa', world: 'Welt', namerica: 'Nordamerika', samerica: 'Südamerika', africa: 'Afrika', asia: 'Asien', oceania: 'Ozeanien', austria: 'Österreich', italy: 'Italien', britain: 'Britannien', japan: 'Japan', germany: 'Deutschland' };
+const DIFF = ['Leicht', 'Normal', 'Schwer'];
+const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ago = (iso) => { const s = Math.max(0, Math.round((Date.now() - new Date(iso)) / 1000)); return s < 60 ? `vor ${s} s` : s < 3600 ? `vor ${Math.round(s / 60)} min` : s < 86400 ? `vor ${Math.round(s / 3600)} h` : new Date(iso).toLocaleDateString('de-AT'); };
+let adToken = localStorage.getItem('frontier-admin-token') || '';
+function adShow(on) { $('ad-login').style.display = on ? 'none' : ''; $('ad-main').style.display = on ? '' : 'none'; }
+function adErr(code) { return ({ bad_login: 'Benutzername oder Passwort stimmt nicht.', locked: 'Zu viele Fehlversuche – 2 Minuten warten.', not_admin: 'Dieses Konto ist kein Admin.', not_authenticated: 'Bitte neu anmelden.', not_set_up: 'Der Admin-SQL-Block (03) ist noch nicht ausgeführt.' })[code.replace(/^.*?(not_admin|not_authenticated).*$/, '$1')] || `Fehler: ${code}`; }
+async function adLoad() {
+  if (!adToken) { adShow(false); return; }
+  try {
+    const o = await RPC('fr_admin_online', { p_token: adToken });
+    adShow(true);
+    $('ad-nreg').textContent = o.registered.length; $('ad-nanon').textContent = o.anonymous.length;
+    $('ad-reg').innerHTML = o.registered.length ? o.registered.map((r) => `<div class="who"><a class="n" data-u="${esc(r.username)}">${esc(r.username)}</a> <span class="d"><span class="tag">#${esc(r.code)}</span>${esc(r.platform)} · ${esc(r.version)}</span><div class="d">${esc(r.state || '–')}</div></div>`).join('') : '<p class="empty">Niemand angemeldet online.</p>';
+    $('ad-anon').innerHTML = o.anonymous.length ? o.anonymous.map((a) => `<div class="who"><span class="tag">#${esc(a.code)}</span><span class="n">${esc(a.platform)}</span> <span class="d">${esc(a.version)}</span><div class="d">${esc(a.state || '–')} · Gerät bekannt seit ${new Date(a.first_seen).toLocaleDateString('de-AT')}</div></div>`).join('') : '<p class="empty">Keine namenlosen Spieler online.</p>';
+    for (const el of document.querySelectorAll('a.n[data-u]')) el.onclick = () => adProfile(el.dataset.u);
+    $('ad-upd').textContent = `· Stand ${new Date().toLocaleTimeString('de-AT')}`;
+    const acc = await RPC('fr_admin_players', { p_token: adToken });
+    $('ad-nacc').textContent = acc.length;
+    $('ad-acc').innerHTML = acc.map((p) => `<tr><td><a class="n" style="color:var(--accent);cursor:pointer;text-decoration:underline" data-u="${esc(p.username)}">${esc(p.username)}</a></td><td>${new Date(p.created_at).toLocaleDateString('de-AT')}</td><td>${p.last_seen ? ago(p.last_seen) : '–'}</td><td class="num">${p.games}</td><td class="num">${p.wins}</td></tr>`).join('');
+    for (const el of document.querySelectorAll('#ad-acc a[data-u]')) el.onclick = () => adProfile(el.dataset.u);
+  } catch (e) {
+    $('ad-msg').textContent = adErr(e.message);
+    if (/not_admin|not_authenticated/.test(e.message)) { adToken = ''; localStorage.removeItem('frontier-admin-token'); }
+    adShow(false);
+  }
+}
+async function adProfile(name) {
+  const card = $('pf-card'); $('pf').classList.add('on');
+  card.innerHTML = '<p>Lädt …</p>';
+  try {
+    const p = await RPC('fr_admin_profile', { p_token: adToken, p_username: name });
+    const rows = [0, 1, 2].map((d) => { const s = p.stats.find((x) => x.difficulty === d) || { games: 0, wins: 0, losses: 0, best_streak: 0, cur_streak: 0, play_seconds: 0 };
+      return `<tr><td>${DIFF[d]}</td><td class="num">${s.games}</td><td class="num">${s.wins}</td><td class="num">${s.losses}</td><td class="num">${s.games ? Math.round(100 * s.wins / s.games) : 0} %</td><td class="num">${s.best_streak}</td><td class="num">${Math.round(s.play_seconds / 60)} min</td></tr>`; }).join('');
+    card.innerHTML = `<button class="btn ghost x" id="pf-x">Schließen</button><h2>${esc(p.username)}</h2>
+      <div class="sub">dabei seit ${new Date(p.created_at).toLocaleDateString('de-AT')}${p.last_login ? ` · zuletzt angemeldet ${ago(p.last_login)}` : ''}</div>
+      <h3>Statistik</h3><table><thead><tr><th></th><th class="num">Partien</th><th class="num">Siege</th><th class="num">Niederl.</th><th class="num">Quote</th><th class="num">Beste Serie</th><th class="num">Zeit</th></tr></thead><tbody>${rows}</tbody></table>
+      <h3>Erfolge (${p.achievements.length})</h3><div class="ach">${p.achievements.map((a) => `<span title="${new Date(a.unlocked_at).toLocaleDateString('de-AT')}">${esc(ACH[a.code] || a.code)}</span>`).join('') || '<span style="background:#e9dfc8;color:#6b5a44">noch keine</span>'}</div>
+      <h3>Letzte Partien</h3>${p.recent.length ? `<table><tbody>${p.recent.map((r) => `<tr><td>${new Date(r.at).toLocaleString('de-AT', { dateStyle: 'short', timeStyle: 'short' })}</td><td>${r.won ? 'Sieg' : 'Niederlage'}</td><td>${DIFF[r.difficulty]}</td><td>${esc(MAPS[r.map] || r.map)} · ${r.rivals}</td><td class="num">${r.points} P</td></tr>`).join('')}</tbody></table>` : '<p class="empty">noch keine</p>'}
+      <h3>Geräte</h3>${p.devices.length ? p.devices.map((d) => `<div class="d"><span class="tag">#${esc(d.code)}</span>${esc(d.platform)} · ${esc(d.version)} · ${ago(d.last_seen)}</div>`).join('') : '<p class="empty">noch keine</p>'}`;
+    $('pf-x').onclick = () => $('pf').classList.remove('on');
+  } catch (e) { card.innerHTML = `<p class="msg">${esc(adErr(e.message))}</p><button class="btn ghost" onclick="document.getElementById('pf').classList.remove('on')">Schließen</button>`; }
+}
+$('pf').onclick = (e) => { if (e.target.id === 'pf') $('pf').classList.remove('on'); };
+$('ad-form').onsubmit = async (e) => {
+  e.preventDefault(); $('ad-msg').textContent = '';
+  try {
+    const r = await RPC('fr_login', { p_user: $('ad-user').value.trim(), p_pass: $('ad-pass').value });
+    adToken = r.token; localStorage.setItem('frontier-admin-token', adToken); $('ad-pass').value = '';
+    await adLoad();
+  } catch (err) { $('ad-msg').textContent = adErr(err.message); }
+};
+$('ad-logout').onclick = () => { RPC('fr_logout', { p_token: adToken }).catch(() => {}); adToken = ''; localStorage.removeItem('frontier-admin-token'); adShow(false); };
+adLoad();
+setInterval(() => { if (adToken) adLoad(); }, 15000);
+
 </script>
 </body>
 </html>
