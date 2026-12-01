@@ -1,4 +1,4 @@
--- Frontier: komplette Einrichtung (Konten + Rangliste + Admin + Multiplayer). Kann gefahrlos mehrmals ausgeführt werden.
+-- Frontier: komplette Einrichtung (Konten, Rangliste, Admin, Multiplayer, Freunde). Kann gefahrlos mehrmals ausgeführt werden.
 
 -- Frontier: Konten (Benutzername + Passwort, ohne E-Mail), Profil, Erfolge, Cloud-Spielstand
 -- Einmal im Supabase SQL Editor ausführen. Kann gefahrlos noch einmal ausgeführt werden.
@@ -537,3 +537,101 @@ revoke all on function public.fr_whoami(text) from public;
 grant execute on function public.fr_server_announce(text, text, json) to anon, authenticated;
 grant execute on function public.fr_server_get() to anon, authenticated;
 grant execute on function public.fr_whoami(text) to anon, authenticated;
+
+-- Freunde: Anfrage (pending) → angenommen (accepted). a = wer angefragt hat.
+create table if not exists public.fr_friends (
+  a uuid not null references public.fr_players(id) on delete cascade,
+  b uuid not null references public.fr_players(id) on delete cascade,
+  status text not null default 'pending' check (status in ('pending', 'accepted')),
+  created_at timestamptz not null default now(),
+  primary key (a, b),
+  check (a <> b)
+);
+create index if not exists fr_friends_b on public.fr_friends (b);
+alter table public.fr_friends enable row level security;
+revoke all on public.fr_friends from anon, authenticated;
+
+-- Beziehung zu einem anderen Spieler: none | friend | outgoing | incoming
+create or replace function public.fr_relation(p_me uuid, p_other uuid)
+returns text language sql stable security definer set search_path = public as $$
+  select coalesce((select case when status = 'accepted' then 'friend' when a = p_me then 'outgoing' else 'incoming' end
+                   from fr_friends where (a = p_me and b = p_other) or (a = p_other and b = p_me) limit 1), 'none');
+$$;
+
+-- Registrierte Spieler suchen (Name beginnt mit / enthält), höchstens 20
+create or replace function public.fr_search_players(p_token text, p_query text)
+returns json language plpgsql security definer set search_path = public as $$
+declare v uuid := fr_uid(p_token); q text := lower(btrim(coalesce(p_query, '')));
+begin
+  if length(q) < 1 then return '[]'::json; end if;
+  return (select coalesce(json_agg(x order by x.starts desc, x.username), '[]'::json) from (
+    select p.username, fr_relation(v, p.id) as relation, (lower(p.username) like q || '%') as starts
+    from fr_players p
+    where p.id <> v and lower(p.username) like '%' || replace(replace(q, '%', ''), '_', '\_') || '%'
+    order by (lower(p.username) like q || '%') desc, p.username limit 20) x);
+end; $$;
+
+-- Freund hinzufügen: fragt an; gibt es schon eine Anfrage in die Gegenrichtung, ist man gleich befreundet
+create or replace function public.fr_friend_add(p_token text, p_username text)
+returns json language plpgsql security definer set search_path = public as $$
+declare v uuid := fr_uid(p_token); o uuid;
+begin
+  select id into o from fr_players where lower(username) = lower(btrim(p_username));
+  if o is null or o = v then return json_build_object('error', 'not_found'); end if;
+  if exists (select 1 from fr_friends where a = o and b = v) then
+    update fr_friends set status = 'accepted' where a = o and b = v;
+  else
+    insert into fr_friends (a, b) values (v, o) on conflict do nothing;
+  end if;
+  return json_build_object('relation', fr_relation(v, o));
+end; $$;
+
+-- Anfrage annehmen (p_accept) oder ablehnen; Freund entfernen
+create or replace function public.fr_friend_respond(p_token text, p_username text, p_accept boolean)
+returns json language plpgsql security definer set search_path = public as $$
+declare v uuid := fr_uid(p_token); o uuid;
+begin
+  select id into o from fr_players where lower(username) = lower(btrim(p_username));
+  if o is null then return json_build_object('error', 'not_found'); end if;
+  if p_accept then update fr_friends set status = 'accepted' where a = o and b = v;
+  else delete from fr_friends where a = o and b = v and status = 'pending'; end if;
+  return json_build_object('relation', fr_relation(v, o));
+end; $$;
+create or replace function public.fr_friend_remove(p_token text, p_username text)
+returns json language plpgsql security definer set search_path = public as $$
+declare v uuid := fr_uid(p_token); o uuid;
+begin
+  select id into o from fr_players where lower(username) = lower(btrim(p_username));
+  delete from fr_friends where (a = v and b = o) or (a = o and b = v);
+  return json_build_object('relation', 'none');
+end; $$;
+
+-- Freundesliste mit "online" (Gerät in den letzten 2 Minuten gemeldet) und was gerade läuft
+create or replace function public.fr_friend_list(p_token text)
+returns json language plpgsql security definer set search_path = public as $$
+declare v uuid := fr_uid(p_token);
+begin
+  return json_build_object(
+    'friends', (select coalesce(json_agg(x order by x.online desc, x.username), '[]'::json) from (
+      select p.username,
+             exists (select 1 from devices d where d.player_id = p.id and d.last_seen > now() - interval '2 minutes') as online,
+             (select d.state from devices d where d.player_id = p.id order by d.last_seen desc limit 1) as state,
+             (select max(d.last_seen) from devices d where d.player_id = p.id) as last_seen
+      from fr_friends f join fr_players p on p.id = case when f.a = v then f.b else f.a end
+      where (f.a = v or f.b = v) and f.status = 'accepted') x),
+    'incoming', (select coalesce(json_agg(p.username order by p.username), '[]'::json) from fr_friends f join fr_players p on p.id = f.a where f.b = v and f.status = 'pending'),
+    'outgoing', (select coalesce(json_agg(p.username order by p.username), '[]'::json) from fr_friends f join fr_players p on p.id = f.b where f.a = v and f.status = 'pending')
+  );
+end; $$;
+
+revoke all on function public.fr_relation(uuid, uuid) from public, anon, authenticated;
+revoke all on function public.fr_search_players(text, text) from public;
+revoke all on function public.fr_friend_add(text, text) from public;
+revoke all on function public.fr_friend_respond(text, text, boolean) from public;
+revoke all on function public.fr_friend_remove(text, text) from public;
+revoke all on function public.fr_friend_list(text) from public;
+grant execute on function public.fr_search_players(text, text) to anon, authenticated;
+grant execute on function public.fr_friend_add(text, text) to anon, authenticated;
+grant execute on function public.fr_friend_respond(text, text, boolean) to anon, authenticated;
+grant execute on function public.fr_friend_remove(text, text) to anon, authenticated;
+grant execute on function public.fr_friend_list(text) to anon, authenticated;
