@@ -46,6 +46,19 @@ create table if not exists public.fr_achievements (
   primary key (player_id, code)
 );
 
+-- Multiplayer-Statistik (eine Zeile je Spieler)
+create table if not exists public.fr_mp_stats (
+  player_id uuid primary key references public.fr_players(id) on delete cascade,
+  games integer not null default 0,
+  wins integer not null default 0,
+  losses integer not null default 0,
+  play_seconds bigint not null default 0,
+  cur_streak integer not null default 0,
+  best_streak integer not null default 0,
+  best_share real not null default 0,
+  fastest_win integer
+);
+
 -- jede gewertete Partie (für die Rangliste nach Zeitraum)
 create table if not exists public.fr_games (
   id bigint generated always as identity primary key,
@@ -75,7 +88,8 @@ alter table public.fr_stats enable row level security;
 alter table public.fr_achievements enable row level security;
 alter table public.fr_saves enable row level security;
 alter table public.fr_games enable row level security;
-revoke all on public.fr_players, public.fr_sessions, public.fr_stats, public.fr_achievements, public.fr_saves, public.fr_games from anon, authenticated;
+alter table public.fr_mp_stats enable row level security;
+revoke all on public.fr_players, public.fr_sessions, public.fr_stats, public.fr_achievements, public.fr_saves, public.fr_games, public.fr_mp_stats from anon, authenticated;
 
 -- Ranglistenpunkte für einen Sieg: Schwierigkeit × Rivalen × Karte (Niederlage: 0)
 --   Leicht 10, Normal 30, Schwer 60 · Rivalen: bis 12 ×0,75, bis 24 ×1, bis 32 ×1,15, bis 54 ×1,3, mehr ×1,5
@@ -179,7 +193,9 @@ begin
                from fr_stats where player_id = v) s),
     'achievements', (select coalesce(json_agg(a order by a.unlocked_at), '[]'::json) from (
                select code, unlocked_at from fr_achievements where player_id = v) a),
-    'save', (select json_build_object('meta', meta, 'updated_at', updated_at) from fr_saves where player_id = v)
+    'save', (select json_build_object('meta', meta, 'updated_at', updated_at) from fr_saves where player_id = v),
+    'mp', (select row_to_json(m) from (select games, wins, losses, play_seconds, cur_streak, best_streak, best_share, fastest_win
+                                         from fr_mp_stats where player_id = v) m)
   ) from fr_players p where p.id = v);
 end; $$;
 
@@ -288,6 +304,27 @@ begin
   );
 end; $$;
 
+-- Ergebnis einer Multiplayer-Partie (eigene Statistik, zählt nicht für Rangliste und Erfolge)
+create or replace function public.fr_report_mp(p_token text, p_game json)
+returns json language plpgsql security definer set search_path = public as $$
+declare
+  v uuid := fr_uid(p_token);
+  won boolean := coalesce((p_game->>'won')::boolean, false);
+  secs integer := least(86400, greatest(0, coalesce((p_game->>'seconds')::int, 0)));
+  share real := least(100, greatest(0, coalesce((p_game->>'share')::real, 0)));
+begin
+  insert into fr_mp_stats (player_id) values (v) on conflict do nothing;
+  update fr_mp_stats set
+    games = games + 1, wins = wins + (case when won then 1 else 0 end), losses = losses + (case when won then 0 else 1 end),
+    play_seconds = play_seconds + secs,
+    cur_streak = case when won then cur_streak + 1 else 0 end,
+    best_streak = greatest(best_streak, case when won then cur_streak + 1 else 0 end),
+    best_share = greatest(best_share, share),
+    fastest_win = case when won and secs > 0 then least(coalesce(fastest_win, secs), secs) else fastest_win end
+   where player_id = v;
+  return fr_profile(p_token);
+end; $$;
+
 -- Cloud-Spielstand
 create or replace function public.fr_save_put(p_token text, p_data text, p_meta json)
 returns timestamptz language plpgsql security definer set search_path = public as $$
@@ -339,6 +376,7 @@ revoke all on function public.fr_report(text, json) from public;
 revoke all on function public.fr_save_put(text, text, json) from public;
 revoke all on function public.fr_save_get(text) from public;
 revoke all on function public.fr_save_clear(text) from public;
+revoke all on function public.fr_report_mp(text, json) from public;
 revoke all on function public.fr_leaderboard(text, int, text) from public;
 revoke all on function public.fr_points(int, boolean, int, text) from public, anon, authenticated;
 grant execute on function public.fr_register(text, text) to anon, authenticated;
@@ -350,4 +388,5 @@ grant execute on function public.fr_report(text, json) to anon, authenticated;
 grant execute on function public.fr_save_put(text, text, json) to anon, authenticated;
 grant execute on function public.fr_save_get(text) to anon, authenticated;
 grant execute on function public.fr_save_clear(text) to anon, authenticated;
+grant execute on function public.fr_report_mp(text, json) to anon, authenticated;
 grant execute on function public.fr_leaderboard(text, int, text) to anon, authenticated;
