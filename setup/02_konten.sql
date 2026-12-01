@@ -46,6 +46,21 @@ create table if not exists public.fr_achievements (
   primary key (player_id, code)
 );
 
+-- jede gewertete Partie (für die Rangliste nach Zeitraum)
+create table if not exists public.fr_games (
+  id bigint generated always as identity primary key,
+  player_id uuid not null references public.fr_players(id) on delete cascade,
+  at timestamptz not null default now(),
+  difficulty smallint not null,
+  won boolean not null,
+  points integer not null default 0,
+  map text,
+  rivals integer,
+  seconds integer
+);
+create index if not exists fr_games_at on public.fr_games (at);
+create index if not exists fr_games_player on public.fr_games (player_id, at);
+
 -- ein Cloud-Spielstand je Spieler (wie "Fortsetzen")
 create table if not exists public.fr_saves (
   player_id uuid primary key references public.fr_players(id) on delete cascade,
@@ -59,7 +74,20 @@ alter table public.fr_sessions enable row level security;
 alter table public.fr_stats enable row level security;
 alter table public.fr_achievements enable row level security;
 alter table public.fr_saves enable row level security;
-revoke all on public.fr_players, public.fr_sessions, public.fr_stats, public.fr_achievements, public.fr_saves from anon, authenticated;
+alter table public.fr_games enable row level security;
+revoke all on public.fr_players, public.fr_sessions, public.fr_stats, public.fr_achievements, public.fr_saves, public.fr_games from anon, authenticated;
+
+-- Ranglistenpunkte für einen Sieg: Schwierigkeit × Rivalen × Karte (Niederlage: 0)
+--   Leicht 10, Normal 30, Schwer 60 · Rivalen: bis 12 ×0,75, bis 24 ×1, bis 32 ×1,15, bis 54 ×1,3, mehr ×1,5
+--   Karte: Welt ×1,25, Kontinente ×1, Länder ×0,85
+create or replace function public.fr_points(p_difficulty int, p_won boolean, p_rivals int, p_map text)
+returns integer language sql immutable as $$
+  select case when not p_won then 0 else round(
+    (array[10, 30, 60])[least(2, greatest(0, p_difficulty)) + 1]
+    * case when p_rivals <= 12 then 0.75 when p_rivals <= 24 then 1.0 when p_rivals <= 32 then 1.15 when p_rivals <= 54 then 1.3 else 1.5 end
+    * case when p_map = 'world' then 1.25 when p_map in ('austria', 'italy', 'britain', 'japan', 'germany') then 0.85 else 1.0 end
+  )::int end;
+$$;
 
 -- Sitzung prüfen: liefert die Spieler-ID oder bricht mit "not_authenticated" ab
 create or replace function public.fr_uid(p_token text)
@@ -172,6 +200,9 @@ declare
   c text;
 begin
   insert into fr_stats (player_id, difficulty) values (v, d) on conflict do nothing;
+  insert into fr_games (player_id, difficulty, won, points, map, rivals, seconds)
+  values (v, d, won, fr_points(d, won, coalesce((p_game->>'rivals')::int, 24), p_game->>'map'),
+          left(p_game->>'map', 20), coalesce((p_game->>'rivals')::int, 0), secs);
   update fr_stats set
     games = games + 1,
     wins = wins + (case when won then 1 else 0 end),
@@ -220,7 +251,41 @@ begin
     insert into fr_achievements (player_id, code) values (v, c) on conflict do nothing;
   end loop;
 
-  return json_build_object('new', to_json(got), 'profile', fr_profile(p_token));
+  return json_build_object('new', to_json(got), 'profile', fr_profile(p_token),
+    'points', fr_points(d, won, coalesce((p_game->>'rivals')::int, 24), p_game->>'map'));
+end; $$;
+
+-- Rangliste (nur für Angemeldete): p_difficulty -1 = alle, 0/1/2; p_period 'week' | 'month' | 'all'
+-- Fair: je Spieler zählen nur die 10 punktstärksten Partien im Zeitraum.
+create or replace function public.fr_leaderboard(p_token text, p_difficulty int, p_period text)
+returns json language plpgsql security definer set search_path = public as $$
+declare
+  v uuid := fr_uid(p_token);
+  since timestamptz := case p_period
+    when 'week'  then date_trunc('week',  now() at time zone 'Europe/Vienna') at time zone 'Europe/Vienna'
+    when 'month' then date_trunc('month', now() at time zone 'Europe/Vienna') at time zone 'Europe/Vienna'
+    else '-infinity'::timestamptz end;
+begin
+  return (
+    with g as (
+      select player_id, points, won, row_number() over (partition by player_id order by points desc, at) as rn
+      from fr_games where at >= since and (p_difficulty < 0 or difficulty = p_difficulty)
+    ), agg as (
+      select player_id, coalesce(sum(points) filter (where rn <= 10), 0)::int as points,
+             count(*)::int as games, count(*) filter (where won)::int as wins
+      from g group by player_id
+    ), board as (
+      select a.*, p.username, (a.player_id = v) as me,
+             rank() over (order by a.points desc, a.wins desc, a.games asc) as rank
+      from agg a join fr_players p on p.id = a.player_id
+    )
+    select json_build_object(
+      'rows', (select coalesce(json_agg(b order by b.rank, b.username), '[]'::json) from (
+                 select rank, username, points, wins, games, me from board order by rank, username limit 50) b),
+      'me',   (select row_to_json(m) from (select rank, username, points, wins, games, me from board where me) m),
+      'players', (select count(*) from board)
+    )
+  );
 end; $$;
 
 -- Cloud-Spielstand
@@ -274,6 +339,8 @@ revoke all on function public.fr_report(text, json) from public;
 revoke all on function public.fr_save_put(text, text, json) from public;
 revoke all on function public.fr_save_get(text) from public;
 revoke all on function public.fr_save_clear(text) from public;
+revoke all on function public.fr_leaderboard(text, int, text) from public;
+revoke all on function public.fr_points(int, boolean, int, text) from public, anon, authenticated;
 grant execute on function public.fr_register(text, text) to anon, authenticated;
 grant execute on function public.fr_login(text, text) to anon, authenticated;
 grant execute on function public.fr_logout(text) to anon, authenticated;
@@ -283,3 +350,4 @@ grant execute on function public.fr_report(text, json) to anon, authenticated;
 grant execute on function public.fr_save_put(text, text, json) to anon, authenticated;
 grant execute on function public.fr_save_get(text) to anon, authenticated;
 grant execute on function public.fr_save_clear(text) to anon, authenticated;
+grant execute on function public.fr_leaderboard(text, int, text) to anon, authenticated;
