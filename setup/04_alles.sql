@@ -1,4 +1,4 @@
--- Frontier: komplette Einrichtung (Konten + Rangliste + Admin). Kann gefahrlos mehrmals ausgeführt werden.
+-- Frontier: komplette Einrichtung (Konten + Rangliste + Admin + Mehrspieler). Kann gefahrlos mehrmals ausgeführt werden.
 
 -- Frontier: Konten (Benutzername + Passwort, ohne E-Mail), Profil, Erfolge, Cloud-Spielstand
 -- Einmal im Supabase SQL Editor ausführen. Kann gefahrlos noch einmal ausgeführt werden.
@@ -455,3 +455,45 @@ grant execute on function public.ping(uuid, text, text, text, text) to anon, aut
 grant execute on function public.fr_admin_online(text) to anon, authenticated;
 grant execute on function public.fr_admin_profile(text, text) to anon, authenticated;
 grant execute on function public.fr_admin_players(text) to anon, authenticated;
+
+-- Mehrspieler-Server: Adresse des Servers (dein PC) und Prüfung der Spieler
+create table if not exists public.fr_server (
+  id integer primary key default 1 check (id = 1),
+  url text,
+  updated_at timestamptz not null default now(),
+  info jsonb not null default '{}'::jsonb
+);
+alter table public.fr_server enable row level security;
+revoke all on public.fr_server from anon, authenticated;
+
+-- Der Server meldet sich jede Minute (nur mit Admin-Konto). p_url = null heißt: Server beendet.
+create or replace function public.fr_server_announce(p_token text, p_url text, p_info json)
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  perform fr_admin_uid(p_token);
+  insert into fr_server (id, url, updated_at, info) values (1, p_url, now(), coalesce(p_info::jsonb, '{}'::jsonb))
+  on conflict (id) do update set url = excluded.url, updated_at = now(), info = excluded.info;
+end; $$;
+
+-- Für das Spiel: Adresse und ob der Server gerade läuft (Meldung jünger als 2 Minuten)
+create or replace function public.fr_server_get()
+returns json language sql stable security definer set search_path = public as $$
+  select coalesce((select json_build_object('url', url, 'online', url is not null and updated_at > now() - interval '2 minutes',
+                                            'updated_at', updated_at, 'info', info) from fr_server where id = 1),
+                  json_build_object('url', null, 'online', false));
+$$;
+
+-- Für den Server: zu welchem Konto gehört ein Anmelde-Schlüssel?
+create or replace function public.fr_whoami(p_token text)
+returns json language plpgsql security definer set search_path = public as $$
+declare v uuid := fr_uid(p_token);
+begin
+  return (select json_build_object('username', username, 'admin', is_admin) from fr_players where id = v);
+end; $$;
+
+revoke all on function public.fr_server_announce(text, text, json) from public;
+revoke all on function public.fr_server_get() from public;
+revoke all on function public.fr_whoami(text) from public;
+grant execute on function public.fr_server_announce(text, text, json) to anon, authenticated;
+grant execute on function public.fr_server_get() to anon, authenticated;
+grant execute on function public.fr_whoami(text) to anon, authenticated;
