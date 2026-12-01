@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
+<title>Frontier – SQL für Konten</title>
+<style>
+body{margin:0;background:#f3ead7;color:#2a2118;font:16px/1.45 Georgia,serif}
+main{max-width:820px;margin:0 auto;padding:18px 14px 40px}
+h1{font-size:22px;margin:0 0 6px} ol{padding-left:20px;margin:8px 0 14px} li{margin:4px 0}
+button{display:block;width:100%;padding:14px;font:600 17px Georgia,serif;background:#9c2f22;color:#fbf3e1;border:none;border-radius:4px;margin:10px 0}
+#ok{text-align:center;color:#4c7a34;font-weight:600;min-height:1.4em}
+textarea{width:100%;height:55vh;box-sizing:border-box;font:12px/1.35 ui-monospace,Menlo,monospace;background:#fbf6ea;border:1px solid #cdbb98;border-radius:4px;padding:8px}
+</style></head><body><main>
+<h1>Frontier · SQL für Konten</h1>
+<ol><li>Unten auf <b>„Alles kopieren“</b> tippen.</li><li>In Supabase: <b>SQL Editor</b> → <b>New query</b> → einfügen → <b>Run</b>.</li><li>Am Ende sollte „Success“ stehen.</li></ol>
+<button id="copy">Alles kopieren</button><div id="ok"></div>
+<textarea id="sql" readonly>-- Frontier: Konten (Benutzername + Passwort, ohne E-Mail), Profil, Erfolge, Cloud-Spielstand
+-- Einmal im Supabase SQL Editor ausführen. Kann gefahrlos noch einmal ausgeführt werden.
+-- Von außen geht alles nur über die fr_-Funktionen; die Tabellen selbst sind gesperrt.
+
+create extension if not exists pgcrypto with schema extensions;
+
+create table if not exists public.fr_players (
+  id uuid primary key default gen_random_uuid(),
+  username text not null,
+  pw_hash text not null,
+  created_at timestamptz not null default now(),
+  last_login timestamptz,
+  fails integer not null default 0,
+  locked_until timestamptz,
+  totals jsonb not null default &#x27;{}&#x27;::jsonb
+);
+create unique index if not exists fr_players_name on public.fr_players (lower(username));
+
+create table if not exists public.fr_sessions (
+  token text primary key,
+  player_id uuid not null references public.fr_players(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  last_used timestamptz not null default now()
+);
+create index if not exists fr_sessions_player on public.fr_sessions (player_id);
+
+-- Statistik je Schwierigkeitsgrad (0 = Leicht, 1 = Normal, 2 = Schwer)
+create table if not exists public.fr_stats (
+  player_id uuid not null references public.fr_players(id) on delete cascade,
+  difficulty smallint not null,
+  games integer not null default 0,
+  wins integer not null default 0,
+  losses integer not null default 0,
+  play_seconds bigint not null default 0,
+  cur_streak integer not null default 0,
+  best_streak integer not null default 0,
+  best_share real not null default 0,
+  fastest_win integer,
+  primary key (player_id, difficulty)
+);
+
+create table if not exists public.fr_achievements (
+  player_id uuid not null references public.fr_players(id) on delete cascade,
+  code text not null,
+  unlocked_at timestamptz not null default now(),
+  primary key (player_id, code)
+);
+
+-- ein Cloud-Spielstand je Spieler (wie &quot;Fortsetzen&quot;)
+create table if not exists public.fr_saves (
+  player_id uuid primary key references public.fr_players(id) on delete cascade,
+  data text not null,
+  meta jsonb not null default &#x27;{}&#x27;::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.fr_players enable row level security;
+alter table public.fr_sessions enable row level security;
+alter table public.fr_stats enable row level security;
+alter table public.fr_achievements enable row level security;
+alter table public.fr_saves enable row level security;
+revoke all on public.fr_players, public.fr_sessions, public.fr_stats, public.fr_achievements, public.fr_saves from anon, authenticated;
+
+-- Sitzung prüfen: liefert die Spieler-ID oder bricht mit &quot;not_authenticated&quot; ab
+create or replace function public.fr_uid(p_token text)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare v uuid;
+begin
+  update fr_sessions set last_used = now()
+   where token = p_token and last_used &gt; now() - interval &#x27;90 days&#x27;
+   returning player_id into v;
+  if v is null then raise exception &#x27;not_authenticated&#x27;; end if;
+  return v;
+end; $$;
+
+create or replace function public.fr_new_session(p_player uuid)
+returns text language plpgsql security definer set search_path = public, extensions as $$
+declare t text := encode(extensions.gen_random_bytes(32), &#x27;hex&#x27;);
+begin
+  insert into fr_sessions (token, player_id) values (t, p_player);
+  -- höchstens 10 Geräte gleichzeitig angemeldet
+  delete from fr_sessions where player_id = p_player and token not in (
+    select token from fr_sessions where player_id = p_player order by last_used desc limit 10);
+  return t;
+end; $$;
+
+create or replace function public.fr_register(p_user text, p_pass text)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare u text := btrim(p_user); v uuid;
+begin
+  if u !~ &#x27;^[A-Za-z0-9ÄÖÜäöüß_-]{3,16}$&#x27; then return json_build_object(&#x27;error&#x27;, &#x27;bad_username&#x27;); end if;
+  if length(p_pass) &lt; 6 or length(p_pass) &gt; 72 then return json_build_object(&#x27;error&#x27;, &#x27;bad_password&#x27;); end if;
+  if exists (select 1 from fr_players where lower(username) = lower(u)) then return json_build_object(&#x27;error&#x27;, &#x27;username_taken&#x27;); end if;
+  insert into fr_players (username, pw_hash, last_login)
+  values (u, extensions.crypt(p_pass, extensions.gen_salt(&#x27;bf&#x27;, 8)), now())
+  returning id into v;
+  return json_build_object(&#x27;token&#x27;, fr_new_session(v), &#x27;username&#x27;, u);
+end; $$;
+
+create or replace function public.fr_login(p_user text, p_pass text)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare p fr_players;
+begin
+  select * into p from fr_players where lower(username) = lower(btrim(p_user));
+  -- Fehler als Antwort statt Ausnahme, damit der Fehlversuch-Zähler gespeichert bleibt
+  if p.id is null then
+    perform extensions.crypt(p_pass, extensions.gen_salt(&#x27;bf&#x27;, 8)); -- gleich lange rechnen wie bei echtem Namen
+    return json_build_object(&#x27;error&#x27;, &#x27;bad_login&#x27;);
+  end if;
+  if p.locked_until is not null and p.locked_until &gt; now() then return json_build_object(&#x27;error&#x27;, &#x27;locked&#x27;); end if;
+  if p.pw_hash &lt;&gt; extensions.crypt(p_pass, p.pw_hash) then
+    -- nach 5 Fehlversuchen 2 Minuten gesperrt
+    update fr_players set
+      locked_until = case when fails + 1 &gt;= 5 then now() + interval &#x27;2 minutes&#x27; else null end,
+      fails = case when fails + 1 &gt;= 5 then 0 else fails + 1 end
+     where id = p.id;
+    return json_build_object(&#x27;error&#x27;, &#x27;bad_login&#x27;);
+  end if;
+  update fr_players set fails = 0, locked_until = null, last_login = now() where id = p.id;
+  return json_build_object(&#x27;token&#x27;, fr_new_session(p.id), &#x27;username&#x27;, p.username);
+end; $$;
+
+create or replace function public.fr_logout(p_token text)
+returns void language sql security definer set search_path = public as $$
+  delete from fr_sessions where token = p_token;
+$$;
+
+drop function if exists public.fr_change_password(text, text, text);
+create or replace function public.fr_change_password(p_token text, p_old text, p_new text)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare v uuid := fr_uid(p_token); h text;
+begin
+  select pw_hash into h from fr_players where id = v;
+  if h &lt;&gt; extensions.crypt(p_old, h) then return json_build_object(&#x27;error&#x27;, &#x27;bad_login&#x27;); end if;
+  if length(p_new) &lt; 6 or length(p_new) &gt; 72 then return json_build_object(&#x27;error&#x27;, &#x27;bad_password&#x27;); end if;
+  update fr_players set pw_hash = extensions.crypt(p_new, extensions.gen_salt(&#x27;bf&#x27;, 8)) where id = v;
+  delete from fr_sessions where player_id = v and token &lt;&gt; p_token; -- andere Geräte abmelden
+  return json_build_object(&#x27;ok&#x27;, true);
+end; $$;
+
+create or replace function public.fr_profile(p_token text)
+returns json language plpgsql security definer set search_path = public as $$
+declare v uuid := fr_uid(p_token);
+begin
+  return (select json_build_object(
+    &#x27;username&#x27;, p.username,
+    &#x27;created_at&#x27;, p.created_at,
+    &#x27;totals&#x27;, p.totals,
+    &#x27;stats&#x27;, (select coalesce(json_agg(s order by s.difficulty), &#x27;[]&#x27;::json) from (
+               select difficulty, games, wins, losses, play_seconds, cur_streak, best_streak, best_share, fastest_win
+               from fr_stats where player_id = v) s),
+    &#x27;achievements&#x27;, (select coalesce(json_agg(a order by a.unlocked_at), &#x27;[]&#x27;::json) from (
+               select code, unlocked_at from fr_achievements where player_id = v) a),
+    &#x27;save&#x27;, (select json_build_object(&#x27;meta&#x27;, meta, &#x27;updated_at&#x27;, updated_at) from fr_saves where player_id = v)
+  ) from fr_players p where p.id = v);
+end; $$;
+
+-- Ergebnis einer Partie melden. p_game: {difficulty, won, seconds, share, map, rivals,
+--   boats, planes, bombs, nukes, betrayals, omni, max_level}
+-- Gibt die neu freigeschalteten Erfolge und das aktuelle Profil zurück.
+create or replace function public.fr_report(p_token text, p_game json)
+returns json language plpgsql security definer set search_path = public as $$
+declare
+  v uuid := fr_uid(p_token);
+  d smallint := least(2, greatest(0, coalesce((p_game-&gt;&gt;&#x27;difficulty&#x27;)::int, 1)));
+  won boolean := coalesce((p_game-&gt;&gt;&#x27;won&#x27;)::boolean, false);
+  secs integer := least(86400, greatest(0, coalesce((p_game-&gt;&gt;&#x27;seconds&#x27;)::int, 0)));
+  share real := least(100, greatest(0, coalesce((p_game-&gt;&gt;&#x27;share&#x27;)::real, 0)));
+  t jsonb;
+  st fr_stats;
+  got text[] := &#x27;{}&#x27;;
+  c text;
+begin
+  insert into fr_stats (player_id, difficulty) values (v, d) on conflict do nothing;
+  update fr_stats set
+    games = games + 1,
+    wins = wins + (case when won then 1 else 0 end),
+    losses = losses + (case when won then 0 else 1 end),
+    play_seconds = play_seconds + secs,
+    cur_streak = case when won then cur_streak + 1 else 0 end,
+    best_streak = greatest(best_streak, case when won then cur_streak + 1 else 0 end),
+    best_share = greatest(best_share, share),
+    fastest_win = case when won and secs &gt; 0 then least(coalesce(fastest_win, secs), secs) else fastest_win end
+   where player_id = v and difficulty = d
+   returning * into st;
+
+  -- Gesamtzähler
+  update fr_players set totals = jsonb_build_object(
+      &#x27;boats&#x27;,     coalesce((totals-&gt;&gt;&#x27;boats&#x27;)::int, 0)     + least(100000, greatest(0, coalesce((p_game-&gt;&gt;&#x27;boats&#x27;)::int, 0))),
+      &#x27;planes&#x27;,    coalesce((totals-&gt;&gt;&#x27;planes&#x27;)::int, 0)    + least(100000, greatest(0, coalesce((p_game-&gt;&gt;&#x27;planes&#x27;)::int, 0))),
+      &#x27;bombs&#x27;,     coalesce((totals-&gt;&gt;&#x27;bombs&#x27;)::int, 0)     + least(100000, greatest(0, coalesce((p_game-&gt;&gt;&#x27;bombs&#x27;)::int, 0))),
+      &#x27;nukes&#x27;,     coalesce((totals-&gt;&gt;&#x27;nukes&#x27;)::int, 0)     + least(100000, greatest(0, coalesce((p_game-&gt;&gt;&#x27;nukes&#x27;)::int, 0))),
+      &#x27;betrayals&#x27;, coalesce((totals-&gt;&gt;&#x27;betrayals&#x27;)::int, 0) + least(1000, greatest(0, coalesce((p_game-&gt;&gt;&#x27;betrayals&#x27;)::int, 0))),
+      &#x27;omni&#x27;,      coalesce((totals-&gt;&gt;&#x27;omni&#x27;)::int, 0)      + least(1000, greatest(0, coalesce((p_game-&gt;&gt;&#x27;omni&#x27;)::int, 0))),
+      &#x27;max_level&#x27;, greatest(coalesce((totals-&gt;&gt;&#x27;max_level&#x27;)::int, 1), least(5, coalesce((p_game-&gt;&gt;&#x27;max_level&#x27;)::int, 1)))
+    ) where id = v returning totals into t;
+
+  -- Erfolge prüfen
+  if (select sum(wins) from fr_stats where player_id = v) &gt;= 1 then got := array_append(got, &#x27;erster_sieg&#x27;); end if;
+  if (select sum(games) from fr_stats where player_id = v) &gt;= 10 then got := array_append(got, &#x27;veteran&#x27;); end if;
+  if (select sum(games) from fr_stats where player_id = v) &gt;= 50 then got := array_append(got, &#x27;feldherr&#x27;); end if;
+  if (select max(best_streak) from fr_stats where player_id = v) &gt;= 3 then got := array_append(got, &#x27;serie3&#x27;); end if;
+  if (select max(best_streak) from fr_stats where player_id = v) &gt;= 5 then got := array_append(got, &#x27;serie5&#x27;); end if;
+  if (select max(best_streak) from fr_stats where player_id = v) &gt;= 10 then got := array_append(got, &#x27;serie10&#x27;); end if;
+  if won and d = 2 then got := array_append(got, &#x27;meister&#x27;); end if;
+  if won and p_game-&gt;&gt;&#x27;map&#x27; = &#x27;world&#x27; then got := array_append(got, &#x27;welteroberer&#x27;); end if;
+  if won and secs &gt; 0 and secs &lt; 15 * 60 then got := array_append(got, &#x27;blitzsieg&#x27;); end if;
+  if won and coalesce((p_game-&gt;&gt;&#x27;rivals&#x27;)::int, 0) &gt;= 50 then got := array_append(got, &#x27;gegen_alle&#x27;); end if;
+  if share &gt;= 50 then got := array_append(got, &#x27;grossreich&#x27;); end if;
+  if (t-&gt;&gt;&#x27;boats&#x27;)::int &gt;= 100 then got := array_append(got, &#x27;admiral&#x27;); end if;
+  if (t-&gt;&gt;&#x27;planes&#x27;)::int &gt;= 10 then got := array_append(got, &#x27;fliegerass&#x27;); end if;
+  if (t-&gt;&gt;&#x27;nukes&#x27;)::int &gt;= 1 then got := array_append(got, &#x27;atommacht&#x27;); end if;
+  if (t-&gt;&gt;&#x27;betrayals&#x27;)::int &gt;= 1 then got := array_append(got, &#x27;verraeter&#x27;); end if;
+  if (t-&gt;&gt;&#x27;omni&#x27;)::int &gt;= 1 then got := array_append(got, &#x27;grossangriff&#x27;); end if;
+  if (t-&gt;&gt;&#x27;max_level&#x27;)::int &gt;= 5 then got := array_append(got, &#x27;baumeister&#x27;); end if;
+
+  got := array(select x from unnest(got) x where not exists (
+    select 1 from fr_achievements a where a.player_id = v and a.code = x));
+  foreach c in array got loop
+    insert into fr_achievements (player_id, code) values (v, c) on conflict do nothing;
+  end loop;
+
+  return json_build_object(&#x27;new&#x27;, to_json(got), &#x27;profile&#x27;, fr_profile(p_token));
+end; $$;
+
+-- Cloud-Spielstand
+create or replace function public.fr_save_put(p_token text, p_data text, p_meta json)
+returns timestamptz language plpgsql security definer set search_path = public as $$
+declare v uuid := fr_uid(p_token); ts timestamptz := now();
+begin
+  if length(p_data) &gt; 3000000 then raise exception &#x27;too_big&#x27;; end if;
+  insert into fr_saves (player_id, data, meta, updated_at) values (v, p_data, coalesce(p_meta::jsonb, &#x27;{}&#x27;::jsonb), ts)
+  on conflict (player_id) do update set data = excluded.data, meta = excluded.meta, updated_at = ts;
+  return ts;
+end; $$;
+
+create or replace function public.fr_save_get(p_token text)
+returns json language plpgsql security definer set search_path = public as $$
+declare v uuid := fr_uid(p_token);
+begin
+  return (select json_build_object(&#x27;data&#x27;, data, &#x27;meta&#x27;, meta, &#x27;updated_at&#x27;, updated_at) from fr_saves where player_id = v);
+end; $$;
+
+create or replace function public.fr_save_clear(p_token text)
+returns void language plpgsql security definer set search_path = public as $$
+declare v uuid := fr_uid(p_token);
+begin
+  delete from fr_saves where player_id = v;
+end; $$;
+
+-- Nur für dich im SQL Editor (nicht von außen aufrufbar): Passwort zurücksetzen
+--   select fr_admin_set_password(&#x27;Benutzername&#x27;, &#x27;neuesPasswort&#x27;);
+create or replace function public.fr_admin_set_password(p_user text, p_pass text)
+returns text language plpgsql security definer set search_path = public, extensions as $$
+declare v uuid;
+begin
+  update fr_players set pw_hash = extensions.crypt(p_pass, extensions.gen_salt(&#x27;bf&#x27;, 8)), fails = 0, locked_until = null
+   where lower(username) = lower(p_user) returning id into v;
+  if v is null then return &#x27;Benutzer nicht gefunden&#x27;; end if;
+  delete from fr_sessions where player_id = v;
+  return &#x27;Passwort geändert&#x27;;
+end; $$;
+
+-- Rechte: nur die öffentlichen Funktionen sind von außen aufrufbar
+revoke all on function public.fr_uid(text) from public, anon, authenticated;
+revoke all on function public.fr_new_session(uuid) from public, anon, authenticated;
+revoke all on function public.fr_admin_set_password(text, text) from public, anon, authenticated;
+revoke all on function public.fr_register(text, text) from public;
+revoke all on function public.fr_login(text, text) from public;
+revoke all on function public.fr_logout(text) from public;
+revoke all on function public.fr_change_password(text, text, text) from public;
+revoke all on function public.fr_profile(text) from public;
+revoke all on function public.fr_report(text, json) from public;
+revoke all on function public.fr_save_put(text, text, json) from public;
+revoke all on function public.fr_save_get(text) from public;
+revoke all on function public.fr_save_clear(text) from public;
+grant execute on function public.fr_register(text, text) to anon, authenticated;
+grant execute on function public.fr_login(text, text) to anon, authenticated;
+grant execute on function public.fr_logout(text) to anon, authenticated;
+grant execute on function public.fr_change_password(text, text, text) to anon, authenticated;
+grant execute on function public.fr_profile(text) to anon, authenticated;
+grant execute on function public.fr_report(text, json) to anon, authenticated;
+grant execute on function public.fr_save_put(text, text, json) to anon, authenticated;
+grant execute on function public.fr_save_get(text) to anon, authenticated;
+grant execute on function public.fr_save_clear(text) to anon, authenticated;
+</textarea>
+</main>
+<script>
+const t=document.getElementById('sql'), ok=document.getElementById('ok');
+document.getElementById('copy').onclick=async()=>{
+  try{await navigator.clipboard.writeText(t.value); ok.textContent='Kopiert ✓ – jetzt in Supabase einfügen.';}
+  catch{t.focus(); t.select(); t.setSelectionRange(0, t.value.length); try{document.execCommand('copy'); ok.textContent='Kopiert ✓';}catch{ok.textContent='Bitte den Text lange drücken → „Alles auswählen“ → „Kopieren“.';}}
+};
+</script></body></html>
