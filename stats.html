@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Frontier – Geräte</title>
+<style>
+  :root { --ink: #2a2118; --paper: #f3ead7; --line: #cdbb98; --accent: #8a3b22; --good: #4c7a34; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.45 Georgia, 'Times New Roman', serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: .02em; }
+  .sub { color: #6b5a44; font-size: 14px; margin-bottom: 20px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+  .tile { border: 1px solid var(--line); background: #fbf6ea; padding: 12px 14px; border-radius: 4px; }
+  .tile .n { font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .tile .l { font-size: 13px; color: #6b5a44; text-transform: uppercase; letter-spacing: .06em; }
+  .tile.live .n { color: var(--good); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--good); margin-right: 6px; animation: p 2s infinite; }
+  @keyframes p { 50% { opacity: .3; } }
+  h2 { font-size: 17px; margin: 28px 0 8px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  .bars { display: flex; align-items: flex-end; gap: 4px; height: 140px; padding-top: 18px; }
+  .bar { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 0; }
+  .bar i { display: block; width: 100%; background: var(--accent); border-radius: 2px 2px 0 0; min-height: 2px; }
+  .bar b { font-size: 11px; font-weight: 600; margin-bottom: 2px; font-variant-numeric: tabular-nums; }
+  .bar span { font-size: 10px; color: #6b5a44; margin-top: 3px; white-space: nowrap; }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #e3d6bb; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #6b5a44; font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .err { margin-top: 16px; padding: 10px 12px; border: 1px solid #c9897a; background: #f7e3dc; border-radius: 4px; display: none; }
+  .foot { margin-top: 26px; font-size: 13px; color: #6b5a44; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Frontier · Geräte</h1>
+  <div class="sub" id="upd">wird geladen …</div>
+  <div class="tiles">
+    <div class="tile live"><div class="n" id="live">–</div><div class="l"><span class="dot"></span>spielen gerade</div></div>
+    <div class="tile"><div class="n" id="today">–</div><div class="l">heute</div></div>
+    <div class="tile"><div class="n" id="week">–</div><div class="l">letzte 7 Tage</div></div>
+    <div class="tile"><div class="n" id="total">–</div><div class="l">insgesamt</div></div>
+    <div class="tile"><div class="n" id="new">–</div><div class="l">heute neu</div></div>
+  </div>
+  <div class="err" id="err"></div>
+  <h2>Geräte pro Tag (letzte 14 Tage)</h2>
+  <div class="bars" id="bars"></div>
+  <h2>Versionen (letzte 30 Tage)</h2>
+  <table>
+    <thead><tr><th>Version</th><th>Plattform</th><th class="num">gerade</th><th class="num">Geräte</th></tr></thead>
+    <tbody id="vers"></tbody>
+  </table>
+  <div class="foot">„Spielen gerade“ = in den letzten 2 Minuten gemeldet. Jedes Gerät zählt einmal (anonyme Kennung, kein Name). Aktualisiert sich alle 30 Sekunden.</div>
+</main>
+<script>
+const URL_ = 'https://gxrenecvhgnmihajdcyt.supabase.co/rest/v1/rpc/device_stats';
+const KEY = 'sb_publishable_Vaobh9gC7zx49jRZSzWf9A_Z-yEzrFM';
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => Number(n || 0).toLocaleString('de-AT');
+function days14(daily) {
+  const map = new Map((daily || []).map((d) => [d.day, d.n]));
+  const out = [];
+  const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Europe/Vienna' }));
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(now); d.setDate(now.getDate() - i);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    out.push({ key, label: `${d.getDate()}.${d.getMonth() + 1}.`, n: map.get(key) || 0 });
+  }
+  return out;
+}
+async function load() {
+  try {
+    const res = await fetch(URL_, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: '{}', cache: 'no-store' });
+    if (!res.ok) throw new Error(`Supabase antwortet mit ${res.status}${res.status === 404 ? ' – ist der SQL-Block schon ausgeführt?' : ''}`);
+    const s = await res.json();
+    $('live').textContent = fmt(s.live); $('today').textContent = fmt(s.today); $('week').textContent = fmt(s.week);
+    $('total').textContent = fmt(s.total); $('new').textContent = fmt(s.new_today);
+    const ds = days14(s.daily), max = Math.max(1, ...ds.map((d) => d.n));
+    $('bars').innerHTML = ds.map((d) => `<div class="bar" title="${d.label}: ${d.n}"><b>${d.n || ''}</b><i style="height:${(d.n / max) * 100}%"></i><span>${d.label}</span></div>`).join('');
+    const v = s.versions || [];
+    $('vers').innerHTML = v.length ? v.map((r) => `<tr><td>${r.version ?? '?'}</td><td>${r.platform ?? '?'}</td><td class="num">${fmt(r.live)}</td><td class="num">${fmt(r.n)}</td></tr>`).join('')
+      : '<tr><td colspan="4">Noch keine Geräte.</td></tr>';
+    $('err').style.display = 'none';
+    $('upd').textContent = `Stand ${new Date().toLocaleTimeString('de-AT')}`;
+  } catch (e) {
+    $('err').style.display = 'block';
+    $('err').textContent = `Konnte die Zahlen nicht laden: ${e.message}`;
+  }
+}
+load();
+setInterval(load, 30000);
+</script>
+</body>
+</html>
