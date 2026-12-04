@@ -1,4 +1,4 @@
--- Frontier: Konten (Benutzername + Passwort, ohne E-Mail), Profil, Erfolge, Cloud-Spielstand
+-- Frangor: Konten (Benutzername + Passwort, ohne E-Mail), Profil, Erfolge, Cloud-Spielstand
 -- Einmal im Supabase SQL Editor ausführen. Kann gefahrlos noch einmal ausgeführt werden.
 -- Von außen geht alles nur über die fr_-Funktionen; die Tabellen selbst sind gesperrt.
 

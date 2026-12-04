@@ -1,6 +1,6 @@
--- Frontier: komplette Einrichtung (Konten, Rangliste, Admin, Multiplayer, Freunde). Kann gefahrlos mehrmals ausgeführt werden.
+-- Frangor: komplette Einrichtung (Konten, Rangliste, Admin, Multiplayer, Freunde). Kann gefahrlos mehrmals ausgeführt werden.
 
--- Frontier: Konten (Benutzername + Passwort, ohne E-Mail), Profil, Erfolge, Cloud-Spielstand
+-- Frangor: Konten (Benutzername + Passwort, ohne E-Mail), Profil, Erfolge, Cloud-Spielstand
 -- Einmal im Supabase SQL Editor ausführen. Kann gefahrlos noch einmal ausgeführt werden.
 -- Von außen geht alles nur über die fr_-Funktionen; die Tabellen selbst sind gesperrt.
 
@@ -394,7 +394,7 @@ grant execute on function public.fr_report_mp(text, json) to anon, authenticated
 grant execute on function public.fr_leaderboard(text, int, text) to anon, authenticated;
 
 
--- Frontier: Admin-Ansicht "Wer ist online" (nach 01_geraete.sql und 02_konten.sql ausführen)
+-- Frangor: Admin-Ansicht "Wer ist online" (nach 01_geraete.sql und 02_konten.sql ausführen)
 -- Danach dich selbst zum Admin machen (Benutzername anpassen):
 --   update fr_players set is_admin = true where lower(username) = lower('DeinName');
 

@@ -1,4 +1,4 @@
-# Frontier – Europa
+# Frangor: Beyond Borders – Europa
 
 Echtzeit-Strategie um die Vorherrschaft über Europa. Breite dein Reich aus, schließe Bündnisse, treibe Handel über das Meer – oder erobere alles.
 

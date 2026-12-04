@@ -1,4 +1,4 @@
--- Frontier: Admin-Ansicht "Wer ist online" (nach 01_geraete.sql und 02_konten.sql ausführen)
+-- Frangor: Admin-Ansicht "Wer ist online" (nach 01_geraete.sql und 02_konten.sql ausführen)
 -- Danach dich selbst zum Admin machen (Benutzername anpassen):
 --   update fr_players set is_admin = true where lower(username) = lower('DeinName');
 
