@@ -973,6 +973,11 @@ body:has(#tut-card.compact):has(#tutorial:not(.hidden)) #news, body:has(#coach.c
 #menu.title.has-dio #home-sheet.skin .logo-3d { margin: 20px auto 8px; }
 #menu.has-dio #home-sheet .gear { top: 20px; right: 6px; }
 @media (max-width: 500px) { :is(#menu.title, #end, #loading, #gate) .sheet.skin { border-width: 13px; border-image-width: 30px; padding: 12px 12px 10px; } }
+/* dieselbe Machart für die Karten des Tutorials, Fragen vor dem Feldzug und das Freunde-Fenster am Handy */
+#guide-choice .gc-card, #tut-card:not(.compact), .fr-card { border: 13px solid transparent; border-image: var(--frame) 130 / 30px / 0 stretch; border-radius: 0; padding: 8px 12px 8px;
+  background: radial-gradient(ellipse at 50% 42%, transparent 55%, rgba(140, 98, 44, .16) 85%, rgba(92, 58, 20, .34) 100%) border-box, var(--paper-tex) border-box, var(--paper) border-box;
+  box-shadow: 0 0 0 1px rgba(60, 40, 16, .8), 0 3px 0 1px #cdb98c, 0 6px 0 0 #a58d5c, 0 20px 46px rgba(10, 6, 2, .55); }
+#tut-card.compact, #coach, #menu.ingame .sheet { background: var(--paper-tex), var(--paper); }
 #menu.title .sheet.skin.ph { border-width: 13px; border-image-width: 30px; padding: 6px 12px 4px; }
 /* Handy: Burg über die ganze Breite, darunter der Name. Die Höhe nimmt sich nur, was sonst leer bliebe */
 .has-dio #ph-sheet .ph-head { height: clamp(66px, calc(100vh / var(--ui) - 602px), 236px); flex: none; display: flex; flex-direction: column-reverse; align-items: center; gap: 0; }
