@@ -1,10 +1,10 @@
 {
-  "version": "0.40.0-75fa8669",
+  "version": "0.41.0-c4bde16c",
   "protokoll": 5,
   "dateien": {
     "frangor-server.js": {
-      "sha256": "09ec25af6c24556b0cdb26ab3b6ceb4f28bdff99073c2e9bef3ec4406efe82e2",
-      "bytes": 616602
+      "sha256": "4b6a88c9067d0ec161a3aae2dd4b80a6b78b672ad040f0a1e2ba6acd18df9612",
+      "bytes": 627774
     },
     "frangor-karten.json": {
       "sha256": "9537fd5ef2f6fee3b2dfe2bcc39969dc6a67c4ff6bba787acec34c08a983f5ff",
@@ -15,7 +15,7 @@
       "bytes": 18403
     },
     "version.json": {
-      "sha256": "c2eb55ab4595617e76c83cf48c66ae4bfc8855acfb8310b7c98b216d8cb28157",
+      "sha256": "5fb1e0e0f55f45bb5b6b0a43ae4cb6340ca22286ab52b7a8f8c40b9f7dcd89b3",
       "bytes": 44
     }
   }

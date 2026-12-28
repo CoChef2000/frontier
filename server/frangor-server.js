@@ -4271,6 +4271,8 @@ var ChatKonto = class {
   constructor() {
     this.punkte = 0;
     this.stummBis = 0;
+    /** wann er zuletzt jemanden gemeldet hat */
+    this.letzteMeldung = 0;
     this.zuletzt = [];
     this.stand = 0;
     this.stueck = "";
@@ -4334,9 +4336,9 @@ function speichereKonfig() {
   konfig.betrieb = { ...BETRIEB };
   schreibe(DATEI, JSON.stringify(konfig, null, 2));
 }
-function schreibe(datei2, inhalt) {
+function schreibe(datei2, inhalt, fest = false) {
   import_node_fs.default.mkdirSync(import_node_path.default.dirname(datei2), { recursive: true });
-  import_node_fs.default.writeFileSync(datei2 + ".neu", inhalt, { mode: 384 });
+  import_node_fs.default.writeFileSync(datei2 + ".neu", inhalt, { mode: 384, flush: fest });
   import_node_fs.default.renameSync(datei2 + ".neu", datei2);
 }
 var verlauf = [];
@@ -4389,8 +4391,16 @@ var import_node_fs2 = __toESM(require("node:fs"));
 // src/net/online.ts
 var SUPABASE_URL = "https://gxrenecvhgnmihajdcyt.supabase.co";
 var SUPABASE_KEY = "sb_publishable_Vaobh9gC7zx49jRZSzWf9A_Z-yEzrFM";
+var kette = Promise.resolve();
+var cloudKette = Promise.resolve();
 
 // src/server/datenbank.ts
+var RpcFehler = class extends Error {
+  constructor(text2, status) {
+    super(text2);
+    this.status = status;
+  }
+};
 async function rpc(fn, body) {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 12e3);
   try {
@@ -4407,14 +4417,13 @@ async function rpc(fn, body) {
     } catch {
       data2 = text2;
     }
-    if (!res.ok) throw new Error(data2?.message || `HTTP ${res.status}`);
+    if (!res.ok) throw new RpcFehler(data2?.message || `HTTP ${res.status}`, res.status);
     if (data2 && typeof data2 === "object" && "error" in data2) throw new Error(String(data2.error));
     return data2;
   } finally {
     clearTimeout(timer);
   }
 }
-var meldetSelbst = () => !!konfig.schluessel;
 var cache = /* @__PURE__ */ new Map();
 async function spieler(token) {
   const c = cache.get(token);
@@ -4432,7 +4441,7 @@ async function spieler(token) {
     }
     if (c && Date.now() - c.at < 6 * 36e5) return c.s;
     log("Konto nicht pr\xFCfbar:", e.message);
-    return null;
+    throw e;
   }
 }
 var vergissSpieler = () => cache.clear();
@@ -4451,41 +4460,155 @@ async function melde(url, info) {
     log("Meldung an die Datenbank fehlgeschlagen:", e.message);
   }
 }
-var WARTEND = import_node_path2.default.join(DATEN, `ergebnisse-${PROTOCOL_VERSION}.json`);
-var wartend = [];
-function ladeErgebnisse() {
+var ERGEBNISSE = import_node_path2.default.join(DATEN, "ergebnisse");
+var FEHLERHAFT = import_node_path2.default.join(ERGEBNISSE, "fehlerhaft");
+var ALT = import_node_path2.default.join(ERGEBNISSE, "alt");
+var UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+var ABLEHNUNGEN = 5;
+var ungesichert = /* @__PURE__ */ new Map();
+var abgelehnt = /* @__PURE__ */ new Map();
+var letzteMeldung = 0;
+var naechster = 0;
+var pechstraehne = 0;
+var ergebnisDatei = (id) => import_node_path2.default.join(ERGEBNISSE, `${id}.json`);
+var dateien = (ordner) => {
   try {
-    wartend = JSON.parse(import_node_fs2.default.readFileSync(WARTEND, "utf8"));
+    return import_node_fs2.default.readdirSync(ordner).filter((f) => f.endsWith(".json"));
   } catch {
-    wartend = [];
+    return [];
+  }
+};
+function ladeErgebnisse() {
+  for (const f of import_node_fs2.default.existsSync(DATEN) ? import_node_fs2.default.readdirSync(DATEN) : []) {
+    if (!/^ergebnisse-\d+\.json$/.test(f)) continue;
+    const p = import_node_path2.default.join(DATEN, f);
+    try {
+      let liste2 = null;
+      try {
+        liste2 = JSON.parse(import_node_fs2.default.readFileSync(p, "utf8"));
+      } catch {
+      }
+      let n = 0, schlecht = !Array.isArray(liste2);
+      for (const w of Array.isArray(liste2) ? liste2 : []) {
+        if (typeof w?.id !== "string" || !UUID.test(w.id) || !w.g || typeof w.g !== "object") {
+          schlecht = true;
+          continue;
+        }
+        if (!import_node_fs2.default.existsSync(ergebnisDatei(w.id))) schreibe(ergebnisDatei(w.id), JSON.stringify({ v: 1, id: w.id, seit: Date.now(), g: w.g }), true);
+        n++;
+      }
+      import_node_fs2.default.mkdirSync(ALT, { recursive: true });
+      import_node_fs2.default.renameSync(p, import_node_path2.default.join(ALT, `${f}.${Date.now()}${schlecht ? ".beschaedigt" : ""}`));
+      if (schlecht) logFehler("Ergebnisse", `${f} ist besch\xE4digt und liegt jetzt unter ergebnisse/alt/.`);
+      if (n) log(`${n} Ergebnis(se) aus ${f} \xFCbernommen.`);
+    } catch (e) {
+      logFehler(`Ergebnisse aus ${f} nicht \xFCbernommen`, e);
+    }
+  }
+}
+function sichereErgebnis(e) {
+  try {
+    schreibe(ergebnisDatei(e.id), JSON.stringify(e), true);
+    ungesichert.delete(e.id);
+    return true;
+  } catch (f) {
+    if (!ungesichert.has(e.id)) logFehler("Ergebnis nicht gespeichert, neuer Versuch folgt", f);
+    ungesichert.set(e.id, e);
+    return false;
   }
 }
 function meldeErgebnis(id, e) {
-  if (!meldetSelbst()) return;
-  wartend.push({ id, n: 0, g: { map: e.map, duel: e.duel, seconds: e.seconds, players: e.players.map((p) => ({ name: p.name, won: p.won, share: p.share })) } });
-  schreibe(WARTEND, JSON.stringify(wartend));
+  const ok = sichereErgebnis({ v: 1, id, seit: Date.now(), g: { map: e.map, duel: e.duel, seconds: e.seconds, players: e.players.map((p) => ({ name: p.name, won: p.won, share: p.share })) } });
   void sendeErgebnisse();
+  return ok;
 }
+var wartetErgebnis = (id) => ungesichert.has(id) || import_node_fs2.default.existsSync(ergebnisDatei(id));
+var nurImSpeicher = (id) => ungesichert.has(id);
+var bestaetigt = () => {
+};
+var beiBestaetigung = (f) => {
+  bestaetigt = f;
+};
 var sendet = false;
+var nochmal = false;
 async function sendeErgebnisse() {
-  if (sendet || !wartend.length || !konfig.schluessel) return;
+  if (sendet) {
+    nochmal = true;
+    return;
+  }
+  for (const e of [...ungesichert.values()]) sichereErgebnis(e);
+  if (!konfig.schluessel || Date.now() < naechster) return;
   sendet = true;
   try {
-    while (wartend.length) {
-      const w = wartend[0];
-      try {
-        await rpc("fr_srv_result", { p_key: konfig.schluessel, p_match: w.id, p_game: w.g });
-      } catch (e) {
-        if (++w.n < 200) throw e;
+    do {
+      nochmal = false;
+      const offen = new Map([...ungesichert].map(([id, e]) => [id, e]));
+      for (const f of dateien(ERGEBNISSE)) if (!offen.has(f.slice(0, -5))) offen.set(f.slice(0, -5), null);
+      for (const [id, imSpeicher] of offen) {
+        let e = imSpeicher;
+        if (!e) try {
+          e = JSON.parse(import_node_fs2.default.readFileSync(ergebnisDatei(id), "utf8"));
+        } catch {
+          if (import_node_fs2.default.existsSync(ergebnisDatei(id))) zurSeite(id, "nicht lesbar");
+          continue;
+        }
+        if (!e || !UUID.test(String(e.id)) || !e.g) {
+          zurSeite(id, "unvollst\xE4ndig");
+          continue;
+        }
+        try {
+          const r = await rpc("fr_srv_result", { p_key: konfig.schluessel, p_match: e.id, p_game: e.g });
+          ungesichert.delete(id);
+          abgelehnt.delete(id);
+          import_node_fs2.default.rmSync(ergebnisDatei(id), { force: true });
+          letzteMeldung = Date.now();
+          pechstraehne = 0;
+          bestaetigt(id, typeof r?.punkte === "number" ? r.punkte : null);
+        } catch (x2) {
+          if (!(x2 instanceof RpcFehler) || x2.status !== 400 || x2.message === "not_server") throw x2;
+          const n = (abgelehnt.get(id) ?? 0) + 1;
+          abgelehnt.set(id, n);
+          log(`Ergebnis ${id} abgelehnt (${n} von ${ABLEHNUNGEN}): ${x2.message}`);
+          if (n >= ABLEHNUNGEN) zurSeite(id, x2.message, e);
+        }
       }
-      wartend.shift();
-      schreibe(WARTEND, JSON.stringify(wartend));
-    }
+    } while (nochmal);
   } catch (e) {
-    log("Ergebnis noch nicht gemeldet, neuer Versuch folgt:", e.message);
+    naechster = Date.now() + Math.min(6e5, 3e4 * 2 ** pechstraehne++) - 1e3;
+    log("Ergebnisse noch nicht gemeldet, neuer Versuch folgt:", e.message);
   } finally {
     sendet = false;
   }
+}
+function zurSeite(id, grund, e) {
+  try {
+    if (e) {
+      schreibe(import_node_path2.default.join(FEHLERHAFT, `${id}.json`), JSON.stringify({ ...e, grund }), true);
+      import_node_fs2.default.rmSync(ergebnisDatei(id), { force: true });
+    } else {
+      import_node_fs2.default.mkdirSync(FEHLERHAFT, { recursive: true });
+      import_node_fs2.default.renameSync(ergebnisDatei(id), import_node_path2.default.join(FEHLERHAFT, `${id}.json`));
+    }
+    ungesichert.delete(id);
+    abgelehnt.delete(id);
+    logFehler("Ergebnis", `${id} l\xE4sst sich nicht melden (${grund}) und liegt jetzt unter ergebnisse/fehlerhaft/.`);
+  } catch (f) {
+    logFehler("Ergebnis zur Seite legen", f);
+  }
+}
+function ergebnisStand() {
+  const offen = /* @__PURE__ */ new Set([...ungesichert.keys(), ...dateien(ERGEBNISSE).map((f) => f.slice(0, -5))]);
+  let aeltestes = 0;
+  for (const id of offen) {
+    let t = ungesichert.get(id)?.seit ?? 0;
+    if (!t) try {
+      t = import_node_fs2.default.statSync(ergebnisDatei(id)).mtimeMs;
+    } catch {
+      continue;
+    }
+    if (!aeltestes || t < aeltestes) aeltestes = t;
+  }
+  return { offen: offen.size, aeltestes, fehlerhaft: dateien(FEHLERHAFT).length, letzte: letzteMeldung };
 }
 function meldeStumm(name, minuten, grund) {
   if (konfig.schluessel) rpc("fr_srv_mute", { p_key: konfig.schluessel, p_user: name, p_minutes: minuten, p_grund: grund }).then(vergissSpieler, (e) => log("Stummschaltung nicht gespeichert:", e.message));
@@ -4511,8 +4634,7 @@ async function pruefeZugang() {
     const m = e.message;
     if (m === "not_authenticated") log("Server-Schl\xFCssel ist g\xFCltig.");
     else if (m === "not_server") {
-      log("Der Server-Schl\xFCssel ist ung\xFCltig.");
-      konfig.schluessel = void 0;
+      log("Der Server-Schl\xFCssel ist ung\xFCltig oder abgeschaltet. So kann sich niemand anmelden.");
     } else log(`Server-Schl\xFCssel nicht pr\xFCfbar (${m}), es geht trotzdem los.`);
   }
 }
@@ -10889,6 +11011,7 @@ function startGame(l) {
   l.wartet = 0;
   l.pause = { an: false, bis: 0, stimmen: /* @__PURE__ */ new Set() };
   l.spawnDeadline = Date.now() + 6e4;
+  l.gesichert = 0;
   l.frisch.clear();
   schickeStand(l, [...l.members.map((m) => m.ws), ...l.zuschauer.map((z) => z.ws)], "start");
   takte(l);
@@ -10946,8 +11069,7 @@ function tickLobby(l) {
   }
   if (l.pause.an) {
     if (jetzt < l.pause.bis && da.length) return;
-    l.pause = { an: false, bis: 0, stimmen: /* @__PURE__ */ new Set() };
-    anAlle(l, pauseStand(l));
+    beendePause(l);
   }
   if (g.phase === "spawn") {
     if (da.length > 0 && da.every((m) => m.ready && g.players[m.pid]?.spawned) || jetzt > l.spawnDeadline) {
@@ -10961,8 +11083,8 @@ function tickLobby(l) {
       log(`Lobby ${l.code}: Bot \xFCbernimmt f\xFCr ${m.name}.`);
     }
     if (istDuell(l)) {
-      const fehlt = l.members.find((m) => m.weg && jetzt - m.weg > DUELL_WEG), gegner = l.members.find((m) => m !== fehlt);
-      if (fehlt && gegner?.ws) l.queue.push([0, "entscheide", [gegner.pid]]);
+      const fehlt = l.members.find((m) => m.aufgegeben) ?? l.members.find((m) => m.weg && jetzt - m.weg > DUELL_WEG), gegner = l.members.find((m) => m !== fehlt);
+      if (fehlt && gegner && (fehlt.aufgegeben || gegner.ws)) l.queue.push([0, "entscheide", [gegner.pid]]);
     }
   }
   const cmds = l.queue.splice(0);
@@ -10996,23 +11118,32 @@ function gibAuf(l, m) {
   if (!g || g.phase === "over" || m.aufgegeben || !g.players[m.pid]?.alive) return;
   m.aufgegeben = true;
   log(`Lobby ${l.code}: ${m.name} gibt auf.`);
-  if (istDuell(l) && g.phase === "play") {
-    const gegner = l.members.find((x2) => x2 !== m);
-    if (gegner) l.queue.push([0, "entscheide", [gegner.pid]]);
-  } else uebernimmt(l, m, true);
+  if (istDuell(l)) {
+    if (l.pause.an || l.pause.stimmen.size) beendePause(l);
+  } else {
+    l.pause.stimmen.delete(m.name);
+    uebernimmt(l, m, true);
+  }
   anAlle(l, { t: "aufgegeben", pid: m.pid });
   broadcastLobby(l);
 }
 function werte(l) {
   const g = l.game, land = g.totalLand || 1;
   const players = l.members.map((m) => ({ name: m.name, won: !m.aufgegeben && !m.bot && g.hasWon(m.pid), share: Math.round((g.players[m.pid]?.territory ?? 0) / land * 1e3) / 10, ...m.aufgegeben ? { aufgegeben: true } : {} }));
-  const zaehlt = !l.szenario && l.members.length > 1 && g.tick > 600;
-  l.ergebnis = { map: l.settings.map, duel: l.settings.mode === "duel", seconds: Math.round(g.tick / 10), players, gemeldet: meldetSelbst() };
-  if (zaehlt) meldeErgebnis(l.match, l.ergebnis);
+  const grund = l.szenario ? "szenario" : Object.keys(l.settings.regeln).length ? "regeln" : l.members.length < 2 ? "allein" : g.tick <= 600 ? "kurz" : istDuell(l) && !players.some((p) => p.won) ? "ohne_sieger" : void 0;
+  l.ergebnis = { map: l.settings.map, duel: l.settings.mode === "duel", seconds: Math.round(g.tick / 10), players, gemeldet: true, wertung: grund ? "ungewertet" : "vorgemerkt", ...grund ? { grund } : {} };
+  if (!grund) meldeErgebnis(l.match, l.ergebnis);
   anAlle(l, { t: "ende", ...l.ergebnis });
   vergiss(l);
-  log(`Lobby ${l.code}: entschieden, Sieg: ${players.filter((p) => p.won).map((p) => p.name).join(", ") || "ein Bot"}.`);
+  log(`Lobby ${l.code}: entschieden, Sieg: ${players.filter((p) => p.won).map((p) => p.name).join(", ") || "ein Bot"}${grund ? ` (ungewertet: ${grund})` : ""}.`);
 }
+beiBestaetigung((id, punkte) => {
+  for (const l of lobbies.values()) if (l.match === id && l.ergebnis) {
+    l.ergebnis.wertung = "bestaetigt";
+    if (punkte) l.ergebnis.punkte = punkte;
+    anAlle(l, { t: "ende", ...l.ergebnis });
+  }
+});
 function endGame(l) {
   if (l.timer) clearInterval(l.timer);
   l.timer = null;
@@ -11052,10 +11183,21 @@ function revanche(l, m) {
 function pauseStand(l) {
   return { t: "pause", an: l.pause.an, bis: l.pause.bis, stimmen: [...l.pause.stimmen], noetig: l.members.filter((m) => m.ws && !m.aufgegeben).length };
 }
+function beendePause(l) {
+  const jetzt = Date.now();
+  if (l.pause.an) {
+    for (const m of l.members) if (m.weg) m.weg = jetzt;
+  }
+  l.pause = { an: false, bis: 0, stimmen: /* @__PURE__ */ new Set() };
+  anAlle(l, pauseStand(l));
+}
 function pause(l, m, an) {
   if (!l.game || l.game.phase !== "play" || l.settings.offen || l.schnell || m.aufgegeben) return;
-  if (!an) l.pause = { an: false, bis: 0, stimmen: /* @__PURE__ */ new Set() };
-  else {
+  if (!an) {
+    beendePause(l);
+    return;
+  }
+  {
     l.pause.stimmen.add(m.name);
     if (l.members.every((x2) => !x2.ws || x2.aufgegeben || l.pause.stimmen.has(x2.name))) l.pause = { an: true, bis: Date.now() + PAUSE_MAX, stimmen: /* @__PURE__ */ new Set() };
   }
@@ -11065,6 +11207,7 @@ var datei = (l) => import_node_path4.default.join(ORDNER, `${l.code}.json.gz`);
 function sichere(l, sofort = false) {
   if (!l.game || l.overAt) return;
   l.gesichert = Date.now();
+  const nr = ++l.sicherungNr, match = l.match;
   const s = JSON.stringify({
     v: PROTOCOL_VERSION,
     at: Date.now(),
@@ -11082,11 +11225,13 @@ function sichere(l, sofort = false) {
     snap: l.game.save()
   });
   if (sofort) {
+    l.geschriebenNr = nr;
     schreibe(datei(l), import_node_zlib.default.gzipSync(s, { level: 1 }));
     return;
   }
   import_node_zlib.default.gzip(s, { level: 1 }, (e, b) => {
-    if (!e && l.game && !l.overAt && lobbies.get(l.code) === l) try {
+    if (!e && l.game && !l.overAt && l.match === match && nr > l.geschriebenNr && lobbies.get(l.code) === l) try {
+      l.geschriebenNr = nr;
       schreibe(datei(l), b);
     } catch (f) {
       logFehler("Sicherung", f);
@@ -11094,7 +11239,7 @@ function sichere(l, sofort = false) {
   });
 }
 var vergiss = (l) => {
-  import_node_fs4.default.rmSync(datei(l), { force: true });
+  if (!nurImSpeicher(l.match)) import_node_fs4.default.rmSync(datei(l), { force: true });
 };
 function stelleWiederHer(neu) {
   let n = 0;
@@ -11108,6 +11253,10 @@ function stelleWiederHer(neu) {
         continue;
       }
       if (s.v !== PROTOCOL_VERSION) continue;
+      if (wartetErgebnis(s.match)) {
+        import_node_fs4.default.rmSync(p, { force: true });
+        continue;
+      }
       const g = Game.load(s.snap), l = neu(s.code, s.host), t = Date.now();
       Object.assign(l, { settings: s.settings, szenario: s.szenario, reiche: s.reiche, schnell: s.schnell, match: s.match, frame: s.frame, queue: s.queue, spawnDeadline: t + s.restSpawn, game: g, wartet: t });
       l.members = s.members.map((m) => ({ ws: null, cmdTimes: [], bereit: false, weg: t, ...m }));
@@ -11115,8 +11264,11 @@ function stelleWiederHer(neu) {
       takte(l);
       n++;
     } catch (e) {
-      logFehler(`Partie ${f} nicht wiederhergestellt`, e);
-      import_node_fs4.default.rmSync(p, { force: true });
+      logFehler(`Partie ${f} nicht wiederhergestellt, sie liegt als ${f}.kaputt daneben`, e);
+      try {
+        import_node_fs4.default.renameSync(p, p + ".kaputt");
+      } catch {
+      }
     }
   }
   return n;
@@ -11161,7 +11313,9 @@ function neueLobby(code, host) {
     ergebnis: null,
     chat: [],
     invites: /* @__PURE__ */ new Map(),
-    gesichert: 0
+    gesichert: 0,
+    sicherungNr: 0,
+    geschriebenNr: 0
   };
   lobbies.set(code, l);
   return l;
@@ -11199,6 +11353,11 @@ function setzeEinstellungen(l, roh) {
   if (l.szenario) Object.assign(l.settings, ausSzenario(l.szenario));
   if (l.settings.teams !== alt.teams) for (const m of l.members) m.team = 0;
   verteileTeams(l);
+}
+function begrenze(l, c) {
+  if (!c.frei || l.schnell) return;
+  const karte = c.frei.includes(l.settings.map) ? l.settings.map : c.frei.find((k) => orte(k) > 0) ?? l.settings.map;
+  setzeEinstellungen(l, { ...l.settings, map: karte, teams: 0, regeln: {} });
 }
 var ausSzenario = (sz) => ({ map: sz.karte, victory: sz.sieg, regeln: sz.regeln, teams: 0 });
 function entferneSzenario(l) {
@@ -11285,6 +11444,7 @@ function createLobby(c, settings, art = {}) {
   const l = neueLobby(newCode(), c.name);
   l.settings.mode = art.mode ?? "lobby";
   setzeEinstellungen(l, { ...settings && typeof settings === "object" ? settings : {}, ...art });
+  begrenze(l, c);
   l.members.push(neuesMitglied(c));
   verteileTeams(l);
   c.lobby = l.code;
@@ -11458,6 +11618,259 @@ function pflege() {
   }
 }
 
+// src/server/kauf.ts
+var STEAM_KENNUNG = "frangor";
+async function steamKauf(token, ticket) {
+  const s = konfig.steam;
+  if (!s?.appid || !s.schluessel || !konfig.schluessel) return "kauf_aus";
+  if (!/^[0-9a-f]{20,8000}$/i.test(ticket)) return "kauf_ungueltig";
+  let a;
+  try {
+    const q = new URLSearchParams({ key: s.schluessel, appid: String(s.appid), ticket, identity: STEAM_KENNUNG });
+    const r = await fetch(`${process.env.FRANGOR_STEAM_URL || "https://partner.steam-api.com"}/ISteamUserAuth/AuthenticateUserTicket/v1/?${q}`, { signal: AbortSignal.timeout(12e3) });
+    if (!r.ok) {
+      logFehler("Steam", `Antwort ${r.status}`);
+      return "kauf_spaeter";
+    }
+    a = await r.json();
+  } catch (e) {
+    logFehler("Steam nicht erreichbar", e.name);
+    return "kauf_spaeter";
+  }
+  const p = a.response?.params;
+  if (p?.result !== "OK" || !/^\d{10,20}$/.test(p.steamid ?? "")) return "kauf_ungueltig";
+  if (p.ownersteamid && p.ownersteamid !== "0" && p.ownersteamid !== p.steamid) return "kauf_geliehen";
+  try {
+    await rpc("fr_srv_kauf", { p_key: konfig.schluessel, p_token: token, p_quelle: "steam", p_beleg: p.steamid });
+  } catch (e) {
+    if (e.message === "schon_verbunden") return "kauf_schon_verbunden";
+    logFehler("Kauf nicht gespeichert", e);
+    return "kauf_spaeter";
+  }
+  vergissSpieler();
+  return null;
+}
+
+// src/server/verwaltung.ts
+var import_node_http = __toESM(require("node:http"));
+var import_node_crypto2 = require("node:crypto");
+
+// src/server/verwaltung-seite.ts
+var VERWALTUNG_HTML = String.raw`<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>Frangor – Verwaltung</title>
+<style>
+:root{--papier:#f4ecd8;--karte:#fffaf0;--tinte:#2d2418;--grau:#75684f;--linie:#d9cba8;--rot:#a02c22;--gruen:#3f6b35}
+@media(prefers-color-scheme:dark){:root{--papier:#1d1812;--karte:#292219;--tinte:#efe4cb;--grau:#ab9d80;--linie:#463b2a;--rot:#e07a6c;--gruen:#93c184}}
+*{box-sizing:border-box}body{margin:0;background:var(--papier);color:var(--tinte);font:16px/1.5 Georgia,serif}main{max-width:960px;margin:0 auto;padding:16px}
+h1{font-size:24px;margin:8px 0}h2{font-size:18px;margin:0 0 8px}section{background:var(--karte);border:1px solid var(--linie);border-radius:8px;padding:14px;margin:12px 0}
+button,input,select{font:inherit;color:inherit;background:transparent;border:1px solid var(--grau);border-radius:6px;padding:8px 12px;min-height:44px}button{cursor:pointer}button:hover{background:var(--linie)}
+button.rot{border-color:var(--rot);color:var(--rot)}label{display:block;margin:8px 0}label input[type=checkbox]{min-height:0;width:20px;height:20px;vertical-align:middle;margin-right:8px}
+.reihe{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.zahl{font-size:26px;display:block}.zahlen{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.klein{color:var(--grau);font-size:14px}
+.zeile{border-top:1px solid var(--linie);padding:8px 0;display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.4 monospace;margin:0;max-height:320px;overflow:auto}
+[hidden]{display:none!important}.warn{color:var(--rot)}.gut{color:var(--gruen)}
+</style></head><body><main>
+<h1>Frangor – Verwaltung</h1><p id="meldung" class="warn" role="alert"></p>
+<section id="an"><h2>Anmelden</h2><p class="klein">Mit deinem Frangor-Konto, wenn es ein Admin-Konto ist.</p><form class="reihe"><input name="n" placeholder="Benutzername" autocomplete="username" required aria-label="Benutzername"><input name="p" type="password" placeholder="Passwort" autocomplete="current-password" required aria-label="Passwort"><button>Anmelden</button></form></section>
+<div id="alles" hidden>
+<section><h2>Zustand</h2><div class="zahlen" id="zahlen"></div><p class="klein" id="version"></p><p class="klein" id="ergebnisse"></p><div class="reihe"><button id="neustart" class="rot">Neu starten</button><button id="ab">Abmelden</button></div><p class="klein">Beim Neustart werden laufende Partien gesichert und danach fortgesetzt. Die Spieler verbinden sich von selbst wieder.</p></section>
+<section><h2>Lobbys und Partien</h2><div id="lobbys"></div></section>
+<section><h2>Angemeldete Spieler</h2><div id="leute"></div></section>
+<section><h2>Einstellungen</h2><form id="betrieb"></form></section>
+<section><h2>Sperren und Meldungen</h2><form id="sperre" class="reihe"><input name="n" placeholder="Name" required aria-label="Name"><select name="art" aria-label="Art"><option value="mehrspieler">Mehrspieler sperren</option><option value="chat">Chat sperren</option></select><select name="m" aria-label="Dauer"><option value="60">1 Stunde</option><option value="1440">1 Tag</option><option value="10080">1 Woche</option><option value="43200">30 Tage</option><option value="5256000">dauerhaft</option><option value="0">Sperre aufheben</option></select><input name="g" placeholder="Grund" aria-label="Grund"><button>Ausführen</button></form><div id="bans"></div><div id="reports"></div></section>
+<section><h2>Fehler</h2><pre id="fehler"></pre></section><section><h2>Protokoll</h2><pre id="verlauf"></pre></section>
+</div></main>
+<script>
+const $=i=>document.getElementById(i),el=(t,x,...k)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;e.append(...k);return e};let sitzung=null,uhr=0,gefuellt=false;
+try{sitzung=sessionStorage.getItem('frangor-verwaltung')}catch{}
+async function ruf(was,mehr){let r;try{r=await(await fetch('verwaltung/api',{method:'POST',body:JSON.stringify({was,sitzung,...mehr})})).json()}catch{r={fehler:'Der Server antwortet nicht.'}}
+$('meldung').textContent=r.fehler||'';if(r.abgemeldet){sitzung=null;try{sessionStorage.removeItem('frangor-verwaltung')}catch{}zeig()}return r}
+if(!location.pathname.endsWith('/verwaltung'))history.replaceState(0,'','/verwaltung');
+const knopf=(t,f,rot)=>{const b=el('button',t);b.type='button';if(rot)b.className='rot';b.onclick=f;return b},zeile=(a,...b)=>{const z=el('div');z.className='zeile';z.append(el('span',a),...b);return z};
+const FELDER={offen:'Mehrspieler ist an',chat:'Freier Chat',zuschauer:'Zuschauen erlaubt',offeneLobbys:'Liste offener Lobbys',schnell:'Schnelles Spiel',von:'Öffnet um (leer = immer)',bis:'Schließt um',maxSpieler:'Höchstens Spieler gleichzeitig',maxPartien:'Höchstens Partien gleichzeitig',maxMenschen:'Höchstens Spieler je Lobby',hinweis:'Hinweis an alle Spieler'};
+function male(s){if(!s||!s.betrieb)return;
+$('zahlen').replaceChildren(...[[s.spieler,'Spieler'],[s.partien,'Partien'],[s.lobbys.length,'Lobbys'],[s.speicher+' MB','Speicher'],[s.offen?'offen':'zu','Mehrspieler']].map(([a,b])=>{const d=el('div'),z=el('span',a);z.className='zahl';d.append(z,el('span',b));return d}));
+$('version').textContent='Version '+s.version+', läuft seit '+new Date(s.seit).toLocaleString('de')+(s.adresse?', Adresse '+s.adresse:', noch ohne Adresse');
+{const r=s.ergebnisse,zeit=t=>new Date(t).toLocaleString('de');$('ergebnisse').textContent='Ergebnisse: '+(r.offen?r.offen+' warten auf die Datenbank, das älteste seit '+zeit(r.aeltestes):'alle gemeldet')+(r.letzte?', zuletzt '+zeit(r.letzte):'')+(r.fehlerhaft?'. '+r.fehlerhaft+' von der Datenbank abgelehnt (Ordner ergebnisse/fehlerhaft)':'')+'.';$('ergebnisse').className=r.fehlerhaft||(r.offen&&Date.now()-r.aeltestes>36e5)?'warn':'klein'}
+$('lobbys').replaceChildren(...(s.lobbys.length?s.lobbys.map(l=>zeile(l.code+' · '+l.karte+' · '+l.art+' · '+(l.laeuft?'läuft seit '+l.minuten+' min':'wartet')+' · '+l.spieler.join(', ')+(l.zuschauer?' · '+l.zuschauer+' Zuschauer':''),...(l.laeuft?[knopf('Beenden',()=>confirm('Partie '+l.code+' für alle beenden?')&&ruf('beenden',{code:l.code}).then(male),1)]:[]))):[el('p','Gerade keine.')]));
+$('leute').replaceChildren(...(s.leute.length?s.leute.map(p=>zeile(p.name+(p.lobby?' · '+p.lobby:''),knopf('Trennen',()=>ruf('trennen',{name:p.name}).then(male)),knopf('Sperren …',()=>{$('sperre').n.value=p.name;$('sperre').scrollIntoView({behavior:'smooth'})}))):[el('p','Gerade niemand.')]));
+$('fehler').textContent=s.fehler.join('\n')||'Keine.';$('verlauf').textContent=s.verlauf.join('\n');
+if(!gefuellt){gefuellt=true;$('betrieb').replaceChildren(...Object.keys(FELDER).map(k=>{const i=el('input'),v=s.betrieb[k];i.name=k;const l=el('label');if(typeof v==='boolean'){i.type='checkbox';i.checked=v;l.append(i,FELDER[k])}else{i.value=v;i.type=typeof v==='number'?'number':k==='hinweis'?'text':'time';if(k==='hinweis')i.style.width='100%';l.append(FELDER[k]+' ',i)}return l}),el('button','Speichern'))}}
+async function meldungen(){const r=await ruf('meldungen');if(!r.bans)return;$('bans').replaceChildren(...(r.fehlt?[el('p','Dafür muss supabase/08 ausgeführt sein.')]:r.bans.map(b=>zeile(b.username+' · '+(b.art==='chat'?'Chat':'Mehrspieler')+' bis '+new Date(b.bis).toLocaleString('de')+(b.grund?' · '+b.grund:''),knopf('Aufheben',()=>ruf('sperren',{name:b.username,art:b.art,minuten:0}).then(meldungen))))));
+$('reports').replaceChildren(...r.reports.map(x=>{const d=el('details'),p=el('pre',x.zeilen.map(z=>z.n+': '+z.t).join('\n'));d.append(el('summary',(x.von||'?')+' meldet '+x.ueber+', '+new Date(x.at).toLocaleString('de')),p,knopf('Erledigt',()=>ruf('erledigt',{id:x.id}).then(meldungen)));return d}))}
+function zeig(){$('an').hidden=!!sitzung;$('alles').hidden=!sitzung;clearInterval(uhr);if(sitzung){const r=()=>document.hidden||ruf('zustand').then(male);r();meldungen();uhr=setInterval(r,4000)}}
+$('an').querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.target,r=await ruf('anmelden',{name:f.n.value,pass:f.p.value});f.p.value='';if(r.sitzung){sitzung=r.sitzung;try{sessionStorage.setItem('frangor-verwaltung',sitzung)}catch{}zeig()}};
+$('betrieb').onsubmit=e=>{e.preventDefault();const b={};for(const i of e.target.elements)if(i.name)b[i.name]=i.type==='checkbox'?i.checked:i.type==='number'?+i.value:i.value;ruf('betrieb',{betrieb:b}).then(s=>{gefuellt=false;male(s)})};
+$('sperre').onsubmit=e=>{e.preventDefault();const f=e.target;ruf('sperren',{name:f.n.value,art:f.art.value,minuten:+f.m.value,grund:f.g.value}).then(r=>{if(r.ok){f.reset();meldungen()}})};
+$('neustart').onclick=()=>confirm('Server neu starten?')&&ruf('neustart').then(()=>{$('meldung').textContent='Startet neu …'});$('ab').onclick=()=>ruf('abmelden');zeig();
+</script></body></html>`;
+
+// src/server/verwaltung.ts
+var sitzungen = /* @__PURE__ */ new Map();
+var versuche = /* @__PURE__ */ new Map();
+var START = Date.now();
+function zustand(st) {
+  const m = process.memoryUsage();
+  return {
+    version: st.version,
+    protokoll: PROTOCOL_VERSION,
+    seit: START,
+    speicher: Math.round(m.rss / 1048576),
+    offen: geoeffnet(),
+    spieler: angemeldete(),
+    partien: laufende(),
+    betrieb: BETRIEB,
+    ergebnisse: ergebnisStand(),
+    ...st.stand(),
+    lobbys: [...lobbies.values()].map((l) => ({ code: l.code, host: l.host, karte: l.settings.map, art: l.settings.mode === "duel" ? "1 gegen 1" : l.settings.teams ? `${l.settings.teams} gegen ${l.settings.teams}` : "jeder f\xFCr sich", laeuft: !!l.game, minuten: Math.round(l.frame / 600), spieler: l.members.map((x2) => x2.name + (x2.ws ? "" : " (weg)")), zuschauer: l.zuschauer.length, offen: l.settings.offen })),
+    leute: [...clients.values()].filter((c) => c.name).map((c) => ({ name: c.name, lobby: c.lobby, seit: c.seit })),
+    fehler: fehlerliste.slice(-30).reverse(),
+    verlauf: verlauf.slice(-120).reverse()
+  };
+}
+async function api(st, ip, b) {
+  const jetzt = Date.now();
+  if (b.was === "anmelden") {
+    const v = (versuche.get(ip) ?? []).filter((t) => jetzt - t < 6e5);
+    v.push(jetzt);
+    versuche.set(ip, v);
+    if (v.length > 8) return { fehler: "Zu viele Versuche. Bitte in zehn Minuten noch einmal." };
+    try {
+      const t = (await rpc("fr_login", { p_user: String(b.name ?? ""), p_pass: String(b.pass ?? "") })).token, ich = await rpc("fr_whoami", { p_token: t });
+      if (!ich.admin) {
+        void rpc("fr_logout", { p_token: t }).catch(() => 0);
+        return { fehler: "Dieses Konto darf die Verwaltung nicht \xF6ffnen." };
+      }
+      const s2 = (0, import_node_crypto2.randomBytes)(24).toString("hex");
+      sitzungen.set(s2, { token: t, name: ich.username, bis: jetzt + 12 * 36e5 });
+      log(`Verwaltung: ${ich.username} angemeldet.`);
+      return { sitzung: s2, name: ich.username };
+    } catch (e) {
+      return { fehler: e.message === "bad_login" ? "Name oder Passwort stimmt nicht." : "Anmeldung gerade nicht m\xF6glich." };
+    }
+  }
+  const s = sitzungen.get(String(b.sitzung ?? ""));
+  if (!s || s.bis < jetzt) return { abgemeldet: true };
+  if (b.was === "abmelden") {
+    sitzungen.delete(String(b.sitzung));
+    void rpc("fr_logout", { p_token: s.token }).catch(() => 0);
+    return { abgemeldet: true };
+  }
+  return eingriff(st, s, b);
+}
+var steuerung = null;
+async function ausDemSpiel(name, token, b) {
+  const ich = await rpc("fr_whoami", { p_token: token }).catch(() => null);
+  if (!ich?.admin) return { fehler: "Dieses Konto darf die Verwaltung nicht \xF6ffnen." };
+  return steuerung ? eingriff(steuerung, { name, token }, b) : { fehler: "Der Server startet gerade." };
+}
+async function eingriff(st, s, b) {
+  const jetzt = Date.now(), name = String(b.name ?? "");
+  switch (b.was) {
+    case "zustand":
+      return zustand(st);
+    case "frisch":
+      vergissSpieler();
+      for (const c of clients.values()) if (c.name && c.name.toLowerCase() === name.toLowerCase()) {
+        const neu = await spieler(c.token).catch(() => void 0);
+        if (neu === void 0) continue;
+        if (!neu || neu.gesperrt) {
+          send(c.ws, neu ? { t: "error", code: "banned", ...neu.gesperrt } : { t: "error", code: "not_authenticated" });
+          c.ws.close();
+          continue;
+        }
+        c.frei = neu.frei ?? null;
+        c.admin = neu.admin;
+        send(c.ws, { t: "neu" });
+      }
+      return { ok: true };
+    case "betrieb":
+      setzeBetrieb(b.betrieb ?? {});
+      speichereKonfig();
+      sagHinweis();
+      log(`Verwaltung: ${s.name} hat Einstellungen ge\xE4ndert.`);
+      return zustand(st);
+    case "neustart":
+      log(`Verwaltung: ${s.name} startet den Server neu.`);
+      setTimeout(() => st.neustart("Neustart aus der Verwaltung"), 300);
+      return { ok: true };
+    case "trennen":
+      for (const c of clients.values()) if (c.name === name) {
+        send(c.ws, { t: "error", code: "kicked" });
+        c.ws.close();
+      }
+      return zustand(st);
+    case "beenden": {
+      const l = lobbies.get(String(b.code ?? ""));
+      if (l?.game) {
+        anAlle(l, { t: "error", code: "match_closed" });
+        endGame(l);
+      }
+      return zustand(st);
+    }
+    case "sperren": {
+      const r = await rpc("fr_admin_ban", { p_token: s.token, p_username: name, p_art: b.art === "chat" ? "chat" : "mehrspieler", p_minutes: Math.max(0, Math.floor(Number(b.minuten) || 0)), p_grund: String(b.grund ?? "").slice(0, 200) }).then(() => null, (e) => e.message);
+      vergissSpieler();
+      if (!r && Number(b.minuten) > 0 && b.art !== "chat") {
+        for (const c of clients.values()) if (c.name?.toLowerCase() === name.toLowerCase()) {
+          send(c.ws, { t: "error", code: "banned", bis: new Date(jetzt + Number(b.minuten) * 6e4).toISOString(), grund: String(b.grund ?? "") });
+          c.ws.close();
+        }
+      }
+      return r ? { fehler: r === "not_found" ? "Diesen Spieler gibt es nicht." : "Sperren geht erst, wenn supabase/08 ausgef\xFChrt ist." } : { ok: true };
+    }
+    case "meldungen":
+      return rpc("fr_admin_bans", { p_token: s.token }).catch(() => ({ bans: [], reports: [], fehlt: true }));
+    case "erledigt":
+      await rpc("fr_admin_report_done", { p_token: s.token, p_id: Number(b.id) }).catch(() => 0);
+      return { ok: true };
+  }
+  return { fehler: "unbekannt" };
+}
+function webServer(st) {
+  steuerung = st;
+  return import_node_http.default.createServer((req, res) => {
+    const pfad = (req.url ?? "/").split("?")[0];
+    const antwort = (code, art, text2) => {
+      res.writeHead(code, { "Content-Type": art + "; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'" });
+      res.end(text2);
+    };
+    if (pfad === "/verwaltung" || pfad === "/verwaltung/") {
+      antwort(200, "text/html", VERWALTUNG_HTML);
+      return;
+    }
+    if (pfad === "/lebt") {
+      antwort(200, "application/json", JSON.stringify({ ok: true, version: st.version, protokoll: PROTOCOL_VERSION, partien: laufende() }));
+      return;
+    }
+    if (pfad === "/verwaltung/api" && req.method === "POST") {
+      let raw = "";
+      req.on("data", (c) => {
+        raw += c;
+        if (raw.length > 2e4) req.destroy();
+      });
+      req.on("end", () => {
+        let b = {};
+        try {
+          b = JSON.parse(raw) ?? {};
+        } catch {
+        }
+        api(st, adresse(req), b).then((r) => antwort(200, "application/json", JSON.stringify(r)), (e) => {
+          logFehler("Verwaltung", e);
+          antwort(500, "application/json", '{"fehler":"Fehler im Server, siehe Protokoll."}');
+        });
+      });
+      return;
+    }
+    if (pfad !== "/") {
+      antwort(404, "text/plain", "Nicht gefunden\n");
+      return;
+    }
+    antwort(200, "text/plain", `Frangor-Server l\xE4uft. Spieler: ${angemeldete()}, Partien: ${laufende()}
+`);
+  });
+}
+
 // src/server/netz.ts
 var MAX_JE_ADRESSE = 40;
 var NACHRICHTEN_JE_S = 60;
@@ -11471,7 +11884,7 @@ function verbunden(ws, req) {
     ws.close(1013);
     return;
   }
-  const c = { ws, ip, name: null, token: "", admin: false, lobby: null, farbe: null, lastInvite: 0, seit: jetzt, zaehler: 0, sekunde: 0, letzteListe: 0, letztesSzenario: 0, letzteMeldung: 0, rufe: [], lebt: true };
+  const c = { ws, ip, name: null, token: "", admin: false, lobby: null, farbe: null, lastInvite: 0, seit: jetzt, zaehler: 0, sekunde: 0, letzteListe: 0, letztesSzenario: 0, rufe: [], lebt: true };
   clients.set(ws, c);
   ws.on("pong", () => {
     c.lebt = true;
@@ -11518,7 +11931,14 @@ async function hallo(c, msg) {
     fehler(c, "old_version");
     return;
   }
-  const s = await spieler(String(msg.token ?? "").slice(0, 200));
+  let s;
+  try {
+    s = await spieler(String(msg.token ?? "").slice(0, 200));
+  } catch {
+    fehler(c, "offline");
+    c.ws.close();
+    return;
+  }
   if (clients.get(c.ws) !== c || c.name) return;
   if (!s) {
     fehler(c, "not_authenticated");
@@ -11539,6 +11959,11 @@ async function hallo(c, msg) {
     c.ws.close();
     return;
   }
+  if (s.email_fehlt) {
+    fehler(c, "email_required");
+    c.ws.close();
+    return;
+  }
   for (const o of clients.values()) if (o !== c && o.name === s.username) {
     fehler(o, "replaced");
     const l = o.lobby ? lobbies.get(o.lobby) : void 0, m = l?.members.find((x2) => x2.ws === o.ws);
@@ -11552,6 +11977,7 @@ async function hallo(c, msg) {
   c.name = s.username;
   c.token = String(msg.token ?? "");
   c.admin = s.admin;
+  c.frei = s.frei ?? null;
   c.farbe = farbe(msg.farbe);
   if (s.stumm) chatKonto(c.name).stummBis = Math.max(chatKonto(c.name).stummBis, Date.parse(s.stumm) || 0);
   send(c.ws, { t: "welcome", name: c.name, invites: true, funktionen: funktionen(), hinweis: BETRIEB.hinweis, wertung: s.wertung ?? null });
@@ -11651,6 +12077,7 @@ async function onMessage(c, raw) {
       if (l && chef && !l.game && !l.schnell) {
         const vorher = JSON.stringify(l.settings);
         setzeEinstellungen(l, { ...msg.settings && typeof msg.settings === "object" ? msg.settings : {}, mode: l.settings.mode });
+        begrenze(l, c);
         if (JSON.stringify(l.settings) !== vorher) for (const x2 of l.members) x2.bereit = false;
         broadcastLobby(l);
       }
@@ -11678,6 +12105,10 @@ async function onMessage(c, raw) {
         break;
       }
       if (msg.sz !== null) c.letztesSzenario = Date.now();
+      if (c.frei && msg.sz !== null) {
+        fehler(c, "nur_vollversion");
+        break;
+      }
       const f = setzeSzenario2(l, msg.sz ?? null);
       if (f) fehler(c, f);
       break;
@@ -11745,14 +12176,37 @@ async function onMessage(c, raw) {
       verteileText(l, m, "team", { t: "marke", von: name, pid: m.pid, cell });
       break;
     }
-    case "melden": {
-      const wen = String(msg.name ?? "").slice(0, 32), zeilen = l?.chat.filter((z) => Date.now() - z.z < 15 * 6e4).slice(-30) ?? [];
-      if (Date.now() - c.letzteMeldung < 2e4) {
+    case "admin": {
+      if (!c.admin) break;
+      send(c.ws, { t: "admin", nr: Number(msg.nr) || 0, r: await ausDemSpiel(name, c.token, msg).catch((e) => {
+        logFehler("Verwaltung", e);
+        return { fehler: "Fehler im Server, siehe Protokoll." };
+      }) });
+      break;
+    }
+    case "steam": {
+      if (Date.now() - c.lastInvite < 3e3) {
         fehler(c, "too_fast");
         break;
       }
-      if (!zeilen.some((z) => z.n === wen)) break;
-      c.letzteMeldung = Date.now();
+      c.lastInvite = Date.now();
+      const f = await steamKauf(c.token, String(msg.ticket ?? ""));
+      if (!f) {
+        c.frei = null;
+        send(c.ws, { t: "neu" });
+      }
+      send(c.ws, { t: "kauf", ok: !f, code: f });
+      break;
+    }
+    case "melden": {
+      const wen = String(msg.name ?? "").slice(0, 32), k = chatKonto(name);
+      const zeilen = l?.chat.filter((z) => Date.now() - z.z < 15 * 6e4 && z.fuer.has(name)).slice(-30).map(({ n, t, an, z }) => ({ n, t, an, z })) ?? [];
+      if (Date.now() - k.letzteMeldung < 2e4) {
+        fehler(c, "too_fast");
+        break;
+      }
+      if (wen === name || !zeilen.some((z) => z.n === wen)) break;
+      k.letzteMeldung = Date.now();
       log(`Chat-Meldung von ${name} \xFCber ${wen}.`);
       send(c.ws, { t: "gemeldet", name: wen, ok: await meldeChat(name, wen, zeilen) });
       break;
@@ -11769,11 +12223,16 @@ function tempo(c) {
 function verteileText(l, m, an, msg) {
   if (an === "alle") {
     anAlle(l, msg);
-    return;
+    return alleDa(l);
   }
-  const g = l.game, ich = g?.players[m.pid], s = JSON.stringify(msg);
-  for (const x2 of l.members) if (x2 === m || (g ? ich?.allies.has(x2.pid) : m.team && x2.team === m.team)) send(x2.ws, s);
+  const g = l.game, ich = g?.players[m.pid], s = JSON.stringify(msg), fuer = /* @__PURE__ */ new Set();
+  for (const x2 of l.members) if (x2 === m || (g ? ich?.allies.has(x2.pid) : m.team && x2.team === m.team)) {
+    send(x2.ws, s);
+    if (x2.ws) fuer.add(x2.name);
+  }
+  return fuer;
 }
+var alleDa = (l) => new Set([...l.members.filter((x2) => x2.ws), ...l.zuschauer].map((x2) => x2.name));
 function chat(c, l, m, an, roh) {
   const nein2 = (grund, mehr = {}) => send(c.ws, { t: "chat_nein", grund, ...mehr });
   if (!BETRIEB.chat || !l.settings.chat) {
@@ -11793,11 +12252,15 @@ function chat(c, l, m, an, roh) {
     if (u.text || u.ablehnung) nein2(u.ablehnung ?? "spam", u.ablehnung === "stumm" || u.sperre ? { bis: k.stummBis } : {});
     return;
   }
-  l.chat.push({ n: c.name, t: u.text, an, z: Date.now() });
-  if (l.chat.length > 80) l.chat.shift();
   const msg = { t: "chat", von: c.name, text: u.text, an, zuschauer: !m };
-  if (m) verteileText(l, m, an, msg);
-  else anAlle(l, msg);
+  let fuer;
+  if (m) fuer = verteileText(l, m, an, msg);
+  else {
+    anAlle(l, msg);
+    fuer = alleDa(l);
+  }
+  l.chat.push({ n: c.name, t: u.text, an: m ? an : "alle", z: Date.now(), fuer });
+  if (l.chat.length > 80) l.chat.shift();
 }
 
 // src/server/post.ts
@@ -11838,12 +12301,19 @@ var kopf = (s) => {
   return out.map((x2) => `=?UTF-8?B?${b643(x2)}?=`).join("\r\n ");
 };
 function brief(m, von) {
-  const sp = TEXTE[m.sprache] ? m.sprache : "en", [betreff, text2] = TEXTE[sp][m.art], code = m.daten?.code ?? "", setze = (s) => s.replace(/\{code\}/g, code);
-  const inhalt = [setze(text2), ...code ? [ENDE[sp]] : [], "Frangor"].join("\r\n\r\n");
+  let betreff, inhalt;
+  if ("betreff" in m) {
+    betreff = m.betreff.replace(/[\r\n]+/g, " ");
+    inhalt = m.text.replace(/\r?\n/g, "\r\n");
+  } else {
+    const sp = TEXTE[m.sprache] ? m.sprache : "en", [b, text2] = TEXTE[sp][m.art], code = m.daten?.code ?? "", setze = (s) => s.replace(/\{code\}/g, code);
+    betreff = setze(b);
+    inhalt = [setze(text2), ...code ? [ENDE[sp]] : [], "Frangor"].join("\r\n\r\n");
+  }
   return [
     `From: Frangor <${von}>`,
     `To: <${m.an}>`,
-    `Subject: ${kopf(setze(betreff))}`,
+    `Subject: ${kopf(betreff)}`,
     `Date: ${(/* @__PURE__ */ new Date()).toUTCString().replace("GMT", "+0000")}`,
     `Message-ID: <${m.id}.${Date.now()}@${von.split("@")[1]}>`,
     "MIME-Version: 1.0",
@@ -11931,212 +12401,29 @@ function verschicke(p, mails, fertig, sicher = true) {
 }
 var laeuft = false;
 var aus = 0;
+async function leere(holen, fertig) {
+  try {
+    const mails = await rpc(holen, { p_key: konfig.schluessel });
+    if (mails?.length) await verschicke(konfig.post, mails, (m) => {
+      void rpc(fertig, { p_key: konfig.schluessel, p_id: m.id }).catch(() => 0);
+    });
+  } catch (e) {
+    if (e instanceof RpcFehler && e.status === 404) return;
+    throw e;
+  }
+}
 async function postRunde() {
   if (laeuft || !konfig.post || !konfig.schluessel || Date.now() < aus) return;
   laeuft = true;
   try {
-    const mails = await rpc("fr_srv_mails", { p_key: konfig.schluessel });
-    if (mails?.length) await verschicke(konfig.post, mails, (m) => {
-      void rpc("fr_srv_mail_done", { p_key: konfig.schluessel, p_id: m.id }).catch(() => 0);
-    });
+    await leere("fr_srv_mails", "fr_srv_mail_done");
+    await leere("fr_srv_post", "fr_srv_post_done");
   } catch (e) {
     aus = Date.now() + 6e4;
     log("E-Mails gerade nicht m\xF6glich:", e.message);
   } finally {
     laeuft = false;
   }
-}
-
-// src/server/verwaltung.ts
-var import_node_http = __toESM(require("node:http"));
-var import_node_crypto2 = require("node:crypto");
-
-// src/server/verwaltung-seite.ts
-var VERWALTUNG_HTML = String.raw`<!doctype html>
-<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<title>Frangor – Verwaltung</title>
-<style>
-:root{--papier:#f4ecd8;--karte:#fffaf0;--tinte:#2d2418;--grau:#75684f;--linie:#d9cba8;--rot:#a02c22;--gruen:#3f6b35}
-@media(prefers-color-scheme:dark){:root{--papier:#1d1812;--karte:#292219;--tinte:#efe4cb;--grau:#ab9d80;--linie:#463b2a;--rot:#e07a6c;--gruen:#93c184}}
-*{box-sizing:border-box}body{margin:0;background:var(--papier);color:var(--tinte);font:16px/1.5 Georgia,serif}main{max-width:960px;margin:0 auto;padding:16px}
-h1{font-size:24px;margin:8px 0}h2{font-size:18px;margin:0 0 8px}section{background:var(--karte);border:1px solid var(--linie);border-radius:8px;padding:14px;margin:12px 0}
-button,input,select{font:inherit;color:inherit;background:transparent;border:1px solid var(--grau);border-radius:6px;padding:8px 12px;min-height:44px}button{cursor:pointer}button:hover{background:var(--linie)}
-button.rot{border-color:var(--rot);color:var(--rot)}label{display:block;margin:8px 0}label input[type=checkbox]{min-height:0;width:20px;height:20px;vertical-align:middle;margin-right:8px}
-.reihe{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.zahl{font-size:26px;display:block}.zahlen{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.klein{color:var(--grau);font-size:14px}
-.zeile{border-top:1px solid var(--linie);padding:8px 0;display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.4 monospace;margin:0;max-height:320px;overflow:auto}
-[hidden]{display:none!important}.warn{color:var(--rot)}.gut{color:var(--gruen)}
-</style></head><body><main>
-<h1>Frangor – Verwaltung</h1><p id="meldung" class="warn" role="alert"></p>
-<section id="an"><h2>Anmelden</h2><p class="klein">Mit deinem Frangor-Konto, wenn es ein Admin-Konto ist.</p><form class="reihe"><input name="n" placeholder="Benutzername" autocomplete="username" required aria-label="Benutzername"><input name="p" type="password" placeholder="Passwort" autocomplete="current-password" required aria-label="Passwort"><button>Anmelden</button></form></section>
-<div id="alles" hidden>
-<section><h2>Zustand</h2><div class="zahlen" id="zahlen"></div><p class="klein" id="version"></p><div class="reihe"><button id="neustart" class="rot">Neu starten</button><button id="ab">Abmelden</button></div><p class="klein">Beim Neustart werden laufende Partien gesichert und danach fortgesetzt. Die Spieler verbinden sich von selbst wieder.</p></section>
-<section><h2>Lobbys und Partien</h2><div id="lobbys"></div></section>
-<section><h2>Angemeldete Spieler</h2><div id="leute"></div></section>
-<section><h2>Einstellungen</h2><form id="betrieb"></form></section>
-<section><h2>Sperren und Meldungen</h2><form id="sperre" class="reihe"><input name="n" placeholder="Name" required aria-label="Name"><select name="art" aria-label="Art"><option value="mehrspieler">Mehrspieler sperren</option><option value="chat">Chat sperren</option></select><select name="m" aria-label="Dauer"><option value="60">1 Stunde</option><option value="1440">1 Tag</option><option value="10080">1 Woche</option><option value="43200">30 Tage</option><option value="5256000">dauerhaft</option><option value="0">Sperre aufheben</option></select><input name="g" placeholder="Grund" aria-label="Grund"><button>Ausführen</button></form><div id="bans"></div><div id="reports"></div></section>
-<section><h2>Fehler</h2><pre id="fehler"></pre></section><section><h2>Protokoll</h2><pre id="verlauf"></pre></section>
-</div></main>
-<script>
-const $=i=>document.getElementById(i),el=(t,x,...k)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;e.append(...k);return e};let sitzung=null,uhr=0,gefuellt=false;
-try{sitzung=sessionStorage.getItem('frangor-verwaltung')}catch{}
-async function ruf(was,mehr){let r;try{r=await(await fetch('verwaltung/api',{method:'POST',body:JSON.stringify({was,sitzung,...mehr})})).json()}catch{r={fehler:'Der Server antwortet nicht.'}}
-$('meldung').textContent=r.fehler||'';if(r.abgemeldet){sitzung=null;try{sessionStorage.removeItem('frangor-verwaltung')}catch{}zeig()}return r}
-if(!location.pathname.endsWith('/verwaltung'))history.replaceState(0,'','/verwaltung');
-const knopf=(t,f,rot)=>{const b=el('button',t);b.type='button';if(rot)b.className='rot';b.onclick=f;return b},zeile=(a,...b)=>{const z=el('div');z.className='zeile';z.append(el('span',a),...b);return z};
-const FELDER={offen:'Mehrspieler ist an',chat:'Freier Chat',zuschauer:'Zuschauen erlaubt',offeneLobbys:'Liste offener Lobbys',schnell:'Schnelles Spiel',von:'Öffnet um (leer = immer)',bis:'Schließt um',maxSpieler:'Höchstens Spieler gleichzeitig',maxPartien:'Höchstens Partien gleichzeitig',maxMenschen:'Höchstens Spieler je Lobby',hinweis:'Hinweis an alle Spieler'};
-function male(s){if(!s||!s.betrieb)return;
-$('zahlen').replaceChildren(...[[s.spieler,'Spieler'],[s.partien,'Partien'],[s.lobbys.length,'Lobbys'],[s.speicher+' MB','Speicher'],[s.offen?'offen':'zu','Mehrspieler']].map(([a,b])=>{const d=el('div'),z=el('span',a);z.className='zahl';d.append(z,el('span',b));return d}));
-$('version').textContent='Version '+s.version+', läuft seit '+new Date(s.seit).toLocaleString('de')+(s.adresse?', Adresse '+s.adresse:', noch ohne Adresse');
-$('lobbys').replaceChildren(...(s.lobbys.length?s.lobbys.map(l=>zeile(l.code+' · '+l.karte+' · '+l.art+' · '+(l.laeuft?'läuft seit '+l.minuten+' min':'wartet')+' · '+l.spieler.join(', ')+(l.zuschauer?' · '+l.zuschauer+' Zuschauer':''),...(l.laeuft?[knopf('Beenden',()=>confirm('Partie '+l.code+' für alle beenden?')&&ruf('beenden',{code:l.code}).then(male),1)]:[]))):[el('p','Gerade keine.')]));
-$('leute').replaceChildren(...(s.leute.length?s.leute.map(p=>zeile(p.name+(p.lobby?' · '+p.lobby:''),knopf('Trennen',()=>ruf('trennen',{name:p.name}).then(male)),knopf('Sperren …',()=>{$('sperre').n.value=p.name;$('sperre').scrollIntoView({behavior:'smooth'})}))):[el('p','Gerade niemand.')]));
-$('fehler').textContent=s.fehler.join('\n')||'Keine.';$('verlauf').textContent=s.verlauf.join('\n');
-if(!gefuellt){gefuellt=true;$('betrieb').replaceChildren(...Object.keys(FELDER).map(k=>{const i=el('input'),v=s.betrieb[k];i.name=k;const l=el('label');if(typeof v==='boolean'){i.type='checkbox';i.checked=v;l.append(i,FELDER[k])}else{i.value=v;i.type=typeof v==='number'?'number':k==='hinweis'?'text':'time';if(k==='hinweis')i.style.width='100%';l.append(FELDER[k]+' ',i)}return l}),el('button','Speichern'))}}
-async function meldungen(){const r=await ruf('meldungen');if(!r.bans)return;$('bans').replaceChildren(...(r.fehlt?[el('p','Dafür muss supabase/08 ausgeführt sein.')]:r.bans.map(b=>zeile(b.username+' · '+(b.art==='chat'?'Chat':'Mehrspieler')+' bis '+new Date(b.bis).toLocaleString('de')+(b.grund?' · '+b.grund:''),knopf('Aufheben',()=>ruf('sperren',{name:b.username,art:b.art,minuten:0}).then(meldungen))))));
-$('reports').replaceChildren(...r.reports.map(x=>{const d=el('details'),p=el('pre',x.zeilen.map(z=>z.n+': '+z.t).join('\n'));d.append(el('summary',(x.von||'?')+' meldet '+x.ueber+', '+new Date(x.at).toLocaleString('de')),p,knopf('Erledigt',()=>ruf('erledigt',{id:x.id}).then(meldungen)));return d}))}
-function zeig(){$('an').hidden=!!sitzung;$('alles').hidden=!sitzung;clearInterval(uhr);if(sitzung){const r=()=>document.hidden||ruf('zustand').then(male);r();meldungen();uhr=setInterval(r,4000)}}
-$('an').querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.target,r=await ruf('anmelden',{name:f.n.value,pass:f.p.value});f.p.value='';if(r.sitzung){sitzung=r.sitzung;try{sessionStorage.setItem('frangor-verwaltung',sitzung)}catch{}zeig()}};
-$('betrieb').onsubmit=e=>{e.preventDefault();const b={};for(const i of e.target.elements)if(i.name)b[i.name]=i.type==='checkbox'?i.checked:i.type==='number'?+i.value:i.value;ruf('betrieb',{betrieb:b}).then(s=>{gefuellt=false;male(s)})};
-$('sperre').onsubmit=e=>{e.preventDefault();const f=e.target;ruf('sperren',{name:f.n.value,art:f.art.value,minuten:+f.m.value,grund:f.g.value}).then(r=>{if(r.ok){f.reset();meldungen()}})};
-$('neustart').onclick=()=>confirm('Server neu starten?')&&ruf('neustart').then(()=>{$('meldung').textContent='Startet neu …'});$('ab').onclick=()=>ruf('abmelden');zeig();
-</script></body></html>`;
-
-// src/server/verwaltung.ts
-var sitzungen = /* @__PURE__ */ new Map();
-var versuche = /* @__PURE__ */ new Map();
-var START = Date.now();
-function zustand(st) {
-  const m = process.memoryUsage();
-  return {
-    version: st.version,
-    protokoll: PROTOCOL_VERSION,
-    seit: START,
-    speicher: Math.round(m.rss / 1048576),
-    offen: geoeffnet(),
-    spieler: angemeldete(),
-    partien: laufende(),
-    betrieb: BETRIEB,
-    ...st.stand(),
-    lobbys: [...lobbies.values()].map((l) => ({ code: l.code, host: l.host, karte: l.settings.map, art: l.settings.mode === "duel" ? "1 gegen 1" : l.settings.teams ? `${l.settings.teams} gegen ${l.settings.teams}` : "jeder f\xFCr sich", laeuft: !!l.game, minuten: Math.round(l.frame / 600), spieler: l.members.map((x2) => x2.name + (x2.ws ? "" : " (weg)")), zuschauer: l.zuschauer.length, offen: l.settings.offen })),
-    leute: [...clients.values()].filter((c) => c.name).map((c) => ({ name: c.name, lobby: c.lobby, seit: c.seit })),
-    fehler: fehlerliste.slice(-30).reverse(),
-    verlauf: verlauf.slice(-120).reverse()
-  };
-}
-async function api(st, ip, b) {
-  const jetzt = Date.now();
-  if (b.was === "anmelden") {
-    const v = (versuche.get(ip) ?? []).filter((t) => jetzt - t < 6e5);
-    v.push(jetzt);
-    versuche.set(ip, v);
-    if (v.length > 8) return { fehler: "Zu viele Versuche. Bitte in zehn Minuten noch einmal." };
-    try {
-      const t = (await rpc("fr_login", { p_user: String(b.name ?? ""), p_pass: String(b.pass ?? "") })).token, ich = await rpc("fr_whoami", { p_token: t });
-      if (!ich.admin) {
-        void rpc("fr_logout", { p_token: t }).catch(() => 0);
-        return { fehler: "Dieses Konto darf die Verwaltung nicht \xF6ffnen." };
-      }
-      const s2 = (0, import_node_crypto2.randomBytes)(24).toString("hex");
-      sitzungen.set(s2, { token: t, name: ich.username, bis: jetzt + 12 * 36e5 });
-      log(`Verwaltung: ${ich.username} angemeldet.`);
-      return { sitzung: s2, name: ich.username };
-    } catch (e) {
-      return { fehler: e.message === "bad_login" ? "Name oder Passwort stimmt nicht." : "Anmeldung gerade nicht m\xF6glich." };
-    }
-  }
-  const s = sitzungen.get(String(b.sitzung ?? ""));
-  if (!s || s.bis < jetzt) return { abgemeldet: true };
-  const name = String(b.name ?? "");
-  switch (b.was) {
-    case "zustand":
-      return zustand(st);
-    case "betrieb":
-      setzeBetrieb(b.betrieb ?? {});
-      speichereKonfig();
-      sagHinweis();
-      log(`Verwaltung: ${s.name} hat Einstellungen ge\xE4ndert.`);
-      return zustand(st);
-    case "neustart":
-      log(`Verwaltung: ${s.name} startet den Server neu.`);
-      setTimeout(() => st.neustart("Neustart aus der Verwaltung"), 300);
-      return { ok: true };
-    case "trennen":
-      for (const c of clients.values()) if (c.name === name) {
-        send(c.ws, { t: "error", code: "kicked" });
-        c.ws.close();
-      }
-      return zustand(st);
-    case "beenden": {
-      const l = lobbies.get(String(b.code ?? ""));
-      if (l?.game) {
-        anAlle(l, { t: "error", code: "match_closed" });
-        endGame(l);
-      }
-      return zustand(st);
-    }
-    case "sperren": {
-      const r = await rpc("fr_admin_ban", { p_token: s.token, p_username: name, p_art: b.art === "chat" ? "chat" : "mehrspieler", p_minutes: Math.max(0, Math.floor(Number(b.minuten) || 0)), p_grund: String(b.grund ?? "").slice(0, 200) }).then(() => null, (e) => e.message);
-      vergissSpieler();
-      if (!r && Number(b.minuten) > 0 && b.art !== "chat") {
-        for (const c of clients.values()) if (c.name?.toLowerCase() === name.toLowerCase()) {
-          send(c.ws, { t: "error", code: "banned", bis: new Date(jetzt + Number(b.minuten) * 6e4).toISOString(), grund: String(b.grund ?? "") });
-          c.ws.close();
-        }
-      }
-      return r ? { fehler: r === "not_found" ? "Diesen Spieler gibt es nicht." : "Sperren geht erst, wenn supabase/08 ausgef\xFChrt ist." } : { ok: true };
-    }
-    case "meldungen":
-      return rpc("fr_admin_bans", { p_token: s.token }).catch(() => ({ bans: [], reports: [], fehlt: true }));
-    case "erledigt":
-      await rpc("fr_admin_report_done", { p_token: s.token, p_id: Number(b.id) }).catch(() => 0);
-      return { ok: true };
-    case "abmelden":
-      sitzungen.delete(String(b.sitzung));
-      void rpc("fr_logout", { p_token: s.token }).catch(() => 0);
-      return { abgemeldet: true };
-  }
-  return { fehler: "unbekannt" };
-}
-function webServer(st) {
-  return import_node_http.default.createServer((req, res) => {
-    const pfad = (req.url ?? "/").split("?")[0];
-    const antwort = (code, art, text2) => {
-      res.writeHead(code, { "Content-Type": art + "; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'" });
-      res.end(text2);
-    };
-    if (pfad === "/verwaltung" || pfad === "/verwaltung/") {
-      antwort(200, "text/html", VERWALTUNG_HTML);
-      return;
-    }
-    if (pfad === "/lebt") {
-      antwort(200, "application/json", JSON.stringify({ ok: true, version: st.version, protokoll: PROTOCOL_VERSION, partien: laufende() }));
-      return;
-    }
-    if (pfad === "/verwaltung/api" && req.method === "POST") {
-      let raw = "";
-      req.on("data", (c) => {
-        raw += c;
-        if (raw.length > 2e4) req.destroy();
-      });
-      req.on("end", () => {
-        let b = {};
-        try {
-          b = JSON.parse(raw) ?? {};
-        } catch {
-        }
-        api(st, adresse(req), b).then((r) => antwort(200, "application/json", JSON.stringify(r)), (e) => {
-          logFehler("Verwaltung", e);
-          antwort(500, "application/json", '{"fehler":"Fehler im Server, siehe Protokoll."}');
-        });
-      });
-      return;
-    }
-    if (pfad !== "/") {
-      antwort(404, "text/plain", "Nicht gefunden\n");
-      return;
-    }
-    antwort(200, "text/plain", `Frangor-Server l\xE4uft. Spieler: ${angemeldete()}, Partien: ${laufende()}
-`);
-  });
 }
 
 // src/server/main.ts
@@ -12158,7 +12445,7 @@ var announce = async (url = publicUrl) => {
 };
 var neben = hatArg("--neben");
 var stopping = false;
-async function shutdown(reason, neustart = false, wartend2 = neustart) {
+async function shutdown(reason, neustart = false, wartend = neustart) {
   if (stopping) return;
   stopping = true;
   log(`Server wird beendet (${reason}) \u2026`);
@@ -12168,7 +12455,7 @@ async function shutdown(reason, neustart = false, wartend2 = neustart) {
   } catch (e) {
     logFehler("Sicherung", e);
   }
-  for (const c of clients.values()) send(c.ws, { t: "error", code: wartend2 ? "server_restart" : "server_stop" });
+  for (const c of clients.values()) send(c.ws, { t: "error", code: wartend ? "server_restart" : "server_stop" });
   if (!neustart) await Promise.race([announce(null), new Promise((r) => setTimeout(r, 4e3))]);
   setTimeout(() => process.exit(neustart ? 75 : 0), 200);
 }

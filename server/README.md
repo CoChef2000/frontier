@@ -34,3 +34,10 @@ Er holt die neueste Fassung aus diesem Ordner, prüft sie, wechselt und beobacht
 3. Unten auf „Commit changes“ drücken und 10 Minuten warten. Erst dann `frangor-update` ausführen.
 
 `frontier-server.json` enthält den Schlüssel und darf nie hochgeladen werden.
+
+## Was im Ordner des Servers liegt
+
+- `frontier-server.json`: Schlüssel und Einstellungen
+- `partien/`: Sicherungen laufender Partien
+- `ergebnisse/`: Ergebnisse, die noch auf die Datenbank warten. Sie werden von selbst nachgereicht, auch nach Tagen. **Nie löschen**, beim Umzug auf einen anderen Rechner mitnehmen.
+- `ergebnisse/fehlerhaft/`: Ergebnisse, die die Datenbank endgültig abgelehnt hat. Wie viele das sind, steht in der Verwaltung unter „Zustand“.
