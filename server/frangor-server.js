@@ -6010,7 +6010,31 @@ var ZWILLING = { globus: "world", gegenglobus: "gegenwelt" };
 function mapSiteCount(id) {
   return MAPS.get(id + ":1")?.MAP_SITES.length ?? LAENDER.find((l) => l.id === id)?.orte ?? 0;
 }
-for (const id of ARENA_IDS) registerMap(1, buildArena(id), id);
+function arenaBeiBedarf(id) {
+  let m = null;
+  const da = () => m ??= buildArena(id);
+  return {
+    get MAP_W() {
+      return da().MAP_W;
+    },
+    get MAP_H() {
+      return da().MAP_H;
+    },
+    get MAP_SITES() {
+      return da().MAP_SITES;
+    },
+    get MAP_DATA() {
+      return da().MAP_DATA;
+    },
+    get MAP_VOID() {
+      return da().MAP_VOID;
+    },
+    get arena() {
+      return da().arena;
+    }
+  };
+}
+for (const id of ARENA_IDS) registerMap(1, arenaBeiBedarf(id), id);
 registerMap(1, buildLernkarte(), "lernen");
 registerMap(1, grenzland, "grenzland");
 function hasRelief(id, scale = 1) {
