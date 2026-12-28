@@ -2,10 +2,12 @@
 # Frangor-Server auf einem Linux-Server einrichten (Ubuntu ab 22.04 oder Debian ab 12), z. B. einem VPS bei Infomaniak.
 #
 # Auf dem Server als root ausführen, es braucht sonst keine Dateien:
-#   curl -fsSL https://raw.githubusercontent.com/CoChef2000/frontier/main/server/einrichten.sh | sudo bash
+#   curl -fsSLO https://raw.githubusercontent.com/CoChef2000/frontier/main/server/einrichten.sh && sudo bash einrichten.sh
+# (nicht „curl … | sudo bash“: Auf Ubuntu 26.04 bleibt es damit bei der ersten Frage stehen)
 #
 # Fragt nach dem Server-Schlüssel (frs_…) und, wenn vorhanden, nach einer eigenen Domain. Darf jederzeit noch einmal laufen:
-# Schlüssel, Einstellungen und Partien bleiben. Danach aktualisiert sich der Server selbst.
+# Schlüssel, Einstellungen und Partien bleiben, auch die Fassung.
+# Eine neue Fassung holt der Server nur, wenn man es ihm sagt: frangor-update
 #   FRANGOR_DOMAIN=spiel.beispiel.ch  FRANGOR_SCHLUESSEL=frs_…   statt der Fragen
 set -euo pipefail
 
@@ -19,6 +21,11 @@ frage() { local a=''; if { true < /dev/tty; } 2>/dev/null; then read -r -p "$1" 
 [ "$(id -u)" = 0 ] || halt 'Bitte mit sudo oder als root ausführen.'
 command -v apt-get >/dev/null || halt 'Dieses Skript kennt nur Ubuntu und Debian.'
 command -v systemctl >/dev/null || halt 'Dieses Skript braucht systemd.'
+
+if [ ! -t 0 ] && [ -z "${FRANGOR_SCHLUESSEL:-}" ] && { true < /dev/tty; } 2>/dev/null; then
+  halt "So kann das Skript nichts fragen. Bitte diese Zeile nehmen:
+  curl -fsSLO ${QUELLE}einrichten.sh && sudo bash einrichten.sh"
+fi
 
 sag '1/6  Programme'
 export DEBIAN_FRONTEND=noninteractive
@@ -50,7 +57,7 @@ fi
 sag '2/6  Frangor-Server laden'
 id frangor >/dev/null 2>&1 || useradd --system --home-dir "$ORDNER" --shell /usr/sbin/nologin frangor
 mkdir -p "$ORDNER"
-if [ ! -f "$ORDNER/start.json" ]; then # läuft er schon einmal, holt er sich neue Fassungen selbst
+if [ ! -f "$ORDNER/start.json" ]; then # läuft er schon, bleibt seine Fassung; neue holt „frangor-update“
   curl -fsSL "${QUELLE}server.json" -o "$ORDNER/server.json" || halt "Unter ${QUELLE} liegt noch kein Server."
   for D in frangor-server.js frangor-karten.json frangor-start.js version.json; do
     curl -fsSL "$QUELLE$D" -o "$ORDNER/$D"
@@ -73,8 +80,15 @@ echo "Adresse: $DOMAIN"
 
 sag '4/6  Schlüssel'
 SCHLUESSEL="${FRANGOR_SCHLUESSEL:-}"
-if [ -z "$SCHLUESSEL" ] && ! grep -q '"schluessel"' "$KONFIG" 2>/dev/null; then SCHLUESSEL=$(frage 'Server-Schlüssel aus Supabase (beginnt mit frs_): '); fi
-[ -z "$SCHLUESSEL" ] || [[ "$SCHLUESSEL" =~ ^frs_[0-9a-f]+$ ]] || halt 'Das ist kein Server-Schlüssel. Er beginnt mit frs_.'
+HAT=''; if grep -q '"schluessel"' "$KONFIG" 2>/dev/null; then HAT=1; fi
+gueltig() { [[ "$SCHLUESSEL" =~ ^frs_[0-9a-f]+$ ]] || { [ -z "$SCHLUESSEL" ] && [ -n "$HAT" ]; }; }
+for _ in 1 2 3 4 5; do
+  [ -z "$SCHLUESSEL" ] || break
+  SCHLUESSEL=$(frage "Server-Schlüssel aus Supabase, beginnt mit frs_${HAT:+ (leer lassen = der bisherige)}: " | tr -d '[:space:]"')
+  if gueltig; then break; fi
+  echo 'Das ist kein Server-Schlüssel. Er beginnt mit frs_.' >&2; SCHLUESSEL=''
+done
+gueltig || halt 'Ohne Server-Schlüssel findet das Spiel den Server nicht. Bitte noch einmal starten und ihn einfügen.'
 # über die Umgebung statt als Argument, damit der Schlüssel in keiner Prozessliste steht
 K="$KONFIG" S="$SCHLUESSEL" D="$DOMAIN" "$NODE" -e '
   const fs = require("fs"), { K, S, D } = process.env;
@@ -107,6 +121,13 @@ ReadWritePaths=$ORDNER
 [Install]
 WantedBy=multi-user.target
 EOF
+cat > /usr/local/bin/frangor-update <<EOF
+#!/bin/sh
+# Neueste Fassung des Frangor-Servers von GitHub holen und wechseln (von einrichten.sh angelegt)
+[ "\$(id -u)" = 0 ] || exec sudo "\$0"
+cd $ORDNER && exec runuser -u frangor -- $NODE $ORDNER/frangor-start.js --aktualisieren
+EOF
+chmod 755 /usr/local/bin/frangor-update
 mkdir -p /etc/caddy
 cat > /etc/caddy/frangor.caddy <<EOF
 $DOMAIN {
@@ -121,6 +142,7 @@ fi
 if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; fi
 systemctl daemon-reload
 systemctl enable --quiet frangor caddy
+SEIT=$(date '+%F %T')
 systemctl restart frangor
 systemctl reload-or-restart caddy
 
@@ -129,6 +151,10 @@ OK=''
 for _ in $(seq 1 30); do if curl -fsS --max-time 5 http://127.0.0.1:8787/lebt >/dev/null 2>&1; then OK=1; break; fi; sleep 1; done
 [ -n "$OK" ] || { journalctl -u frangor -n 30 --no-pager; halt 'Der Server antwortet nicht. Die letzten Zeilen stehen oben.'; }
 echo 'Der Server läuft.'
+sleep 3
+if journalctl -u frangor --since "$SEIT" --no-pager 2>/dev/null | grep -q 'Server-Schlüssel ist ungültig'; then
+  halt 'Der Server-Schlüssel ist falsch oder wurde ausgeschaltet. Dieselbe Zeile noch einmal ausführen und den richtigen einfügen.'
+fi
 OK=''
 for _ in $(seq 1 30); do if curl -fsS --max-time 5 "https://$DOMAIN/lebt" >/dev/null 2>&1; then OK=1; break; fi; sleep 2; done
 if [ -n "$OK" ]; then echo 'Er ist auch von außen erreichbar.'; else
@@ -140,7 +166,8 @@ cat <<EOF
 
 Fertig.
   Verwaltung (mit deinem Frangor-Admin-Konto):  https://$DOMAIN/verwaltung
-  Was der Server gerade tut:                    journalctl -u frangor -f
-  Neu starten:                                  systemctl restart frangor
-Neue Fassungen holt sich der Server selbst, sobald gerade keine Partie läuft.
+  Was der Server gerade tut:                    sudo journalctl -u frangor -f
+  Neu starten:                                  sudo systemctl restart frangor
+  Neue Fassung von GitHub holen:                frangor-update
+Von selbst aktualisiert sich der Frangor-Server nie.
 EOF

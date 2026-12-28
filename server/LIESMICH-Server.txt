@@ -1,0 +1,46 @@
+Frangor-Server (Mehrspieler)
+=============================
+
+A. Auf einem gemieteten Linux-Server (z. B. VPS bei Infomaniak, Ubuntu 26.04)
+-----------------------------------------------------------------------------
+1. In Supabase einmal das Skript 08_mehrspieler_server.sql ausführen, danach
+     select fr_server_key_new('Infomaniak');
+   Das Ergebnis (beginnt mit frs_) ist der Schlüssel des Servers. Er wird nur einmal
+   angezeigt. Nicht weitergeben.
+2. In der Firewall des Anbieters die Ports 80 und 443 (TCP) freigeben.
+3. Auf dem Server anmelden (SSH) und diese eine Zeile ausführen:
+     curl -fsSLO https://raw.githubusercontent.com/CoChef2000/frontier/main/server/einrichten.sh && sudo bash einrichten.sh
+   Sie fragt nach einer Domain (einfach Enter drücken geht auch) und nach dem Schlüssel.
+4. Fertig. Der Server startet mit dem Rechner und nach einem Absturz von selbst.
+   Verwaltung im Browser: https://<Adresse>/verwaltung
+   (mit deinem Frangor-Admin-Konto): Meldungen, Sperren, Öffnungszeiten, Grenzen,
+   Hinweis an alle, Neustart, E-Mail-Postfach.
+
+B. Auf einem Windows-PC (wie bisher)
+------------------------------------
+Voraussetzungen (einmalig): Node.js und cloudflared
+  winget install OpenJS.NodeJS.LTS
+  winget install Cloudflare.cloudflared
+- Alle Dateien aus Frangor-Server.zip in einen Ordner legen, "Server starten.bat"
+  doppelklicken. Beim ersten Mal fragt er nach dem Schlüssel (frs_...) oder nach deinem
+  Admin-Konto. Das steht dann in "frontier-server.json". Diese Datei nicht weitergeben.
+- Beenden: Strg+C. Laufende Partien werden gesichert und gehen nach dem nächsten Start weiter.
+- "Server bis 22 Uhr.bat" beendet ihn um 22:00 von selbst (für die Aufgabenplanung bei
+  "Starten in" den Ordner dieser Dateien eintragen).
+- Der PC darf nicht in den Ruhezustand gehen, solange gespielt wird.
+Es darf immer nur ein Server angemeldet sein: Der zuletzt gestartete gilt.
+
+Aktualisierung (nur von Hand, nie von selbst)
+- Die neueste Fassung liegt immer hier:
+    https://github.com/CoChef2000/frontier/tree/main/server
+- Linux-Server: anmelden und  frangor-update  eingeben.
+- Windows-PC: Der Server muss laufen. Dann "Server aktualisieren.bat" doppelklicken.
+- Er lädt die Fassung, prüft sie, wechselt und beobachtet sie eine Minute. Taugt sie
+  nicht, geht er zur alten zurück. Laufende Partien gehen weiter.
+
+Neue Fassung auf GitHub hochladen
+1. Frangor-Server.zip in einen neuen, leeren Ordner entpacken.
+2. https://github.com/CoChef2000/frontier/upload/main/server  öffnen und alle
+   entpackten Dateien auf einmal hineinziehen.
+3. "Commit changes" drücken und 10 Minuten warten. Dann erst aktualisieren.
+Nie "frontier-server.json" hochladen: Darin steht der Schlüssel.

@@ -37,10 +37,12 @@ var argVal = (k) => {
 var BASIS = import_node_path.default.dirname(import_node_path.default.resolve(process.argv[1]));
 var VERSIONEN = import_node_path.default.join(BASIS, "versionen");
 var STAND = import_node_path.default.join(BASIS, "start.json");
+var AUFTRAG = import_node_path.default.join(BASIS, "auftrag.json");
+var ANTWORT = import_node_path.default.join(BASIS, "antwort.json");
 var PORT = Number(argVal("--port") ?? 8787);
 var DATEIEN = ["frangor-server.js", "frangor-karten.json", "frangor-start.js", "version.json"];
 var TAG = 864e5;
-var Z = { suche: Number(argVal("--suche") ?? 600) * 1e3, bewaehrung: Number(argVal("--bewaehrung") ?? 60) * 1e3, warten: 2 * 36e5 };
+var BEWAEHRUNG = Number(argVal("--bewaehrung") ?? 60) * 1e3;
 var konfig = () => {
   try {
     return JSON.parse(import_node_fs.default.readFileSync(import_node_path.default.join(BASIS, "frontier-server.json"), "utf8"));
@@ -51,10 +53,18 @@ var konfig = () => {
 var QUELLE = "https://raw.githubusercontent.com/CoChef2000/frontier/main/server/";
 var merk;
 var log = (...a) => console.log((/* @__PURE__ */ new Date()).toLocaleTimeString("de-AT"), "Start:", ...a);
-var speichere = () => {
-  import_node_fs.default.writeFileSync(STAND + ".neu", JSON.stringify(merk, null, 2));
-  import_node_fs.default.renameSync(STAND + ".neu", STAND);
+var schreibe = (datei, o) => {
+  import_node_fs.default.writeFileSync(datei + ".neu", JSON.stringify(o, null, 2));
+  import_node_fs.default.renameSync(datei + ".neu", datei);
 };
+var liesJson = (datei) => {
+  try {
+    return JSON.parse(import_node_fs.default.readFileSync(datei, "utf8"));
+  } catch {
+    return null;
+  }
+};
+var speichere = () => schreibe(STAND, merk);
 var lies = (ordner2) => {
   try {
     const v = JSON.parse(import_node_fs.default.readFileSync(import_node_path.default.join(ordner2, "version.json"), "utf8"));
@@ -80,7 +90,7 @@ var Dienst = class {
     this.port = await freierPort();
     this.bereit = false;
     this.stumm = 0;
-    const weiter = args.filter((a, i) => !["--port", "--suche", "--bewaehrung"].includes(a) && !["--port", "--suche", "--bewaehrung"].includes(args[i - 1]));
+    const weiter = args.filter((a, i) => !["--port", "--bewaehrung"].includes(a) && !["--port", "--bewaehrung"].includes(args[i - 1]));
     const p = this.proc = (0, import_node_child_process.fork)(import_node_path.default.join(ordner(this.f.version), "frangor-server.js"), [...weiter, "--port", String(this.port), "--tunnel-port", String(PORT), "--nur-lokal", "--daten", BASIS, ...this.haupt ? [] : ["--neben"]], { stdio: ["inherit", "inherit", "inherit", "ipc"] });
     return new Promise((ok) => {
       const zeit = setTimeout(() => ok(false), 9e4);
@@ -210,10 +220,10 @@ async function hole(name, max) {
 async function suche() {
   const plan = JSON.parse((await hole("server.json", 2e4)).toString());
   if (!/^[\w.-]{1,40}$/.test(plan.version) || /^\.+$/.test(plan.version) || !Number.isInteger(plan.protokoll) || !DATEIEN.every((d) => /^[0-9a-f]{64}$/.test(plan.dateien?.[d]?.sha256 ?? ""))) throw new Error("server.json ist unvollst\xE4ndig");
-  if (plan.version === merk.aktuell || merk.gesperrt.includes(plan.version)) return null;
+  if (plan.version === merk.aktuell) return null;
   const ziel = ordner(plan.version);
   if (lies(ziel) && DATEIEN.every((d) => import_node_fs.default.existsSync(import_node_path.default.join(ziel, d)) && sha(import_node_path.default.join(ziel, d)) === plan.dateien[d].sha256)) return lies(ziel);
-  log(`Neue Fassung ${plan.version} gefunden, wird geladen \u2026`);
+  melde(`Neue Fassung ${plan.version} gefunden, wird geladen \u2026`);
   const tmp = ziel + ".neu";
   import_node_fs.default.rmSync(tmp, { recursive: true, force: true });
   import_node_fs.default.mkdirSync(tmp, { recursive: true });
@@ -233,8 +243,8 @@ async function suche() {
 async function taugt(d) {
   if (!await d.start()) return false;
   const t = Date.now();
-  while (Date.now() - t < Z.bewaehrung) {
-    await new Promise((r) => setTimeout(r, Math.min(2e3, Z.bewaehrung / 4)));
+  while (Date.now() - t < BEWAEHRUNG) {
+    await new Promise((r) => setTimeout(r, Math.min(2e3, BEWAEHRUNG / 4)));
     if (!d.bereit || d.abstuerze.length || !await d.lebt()) return false;
   }
   return true;
@@ -242,7 +252,7 @@ async function taugt(d) {
 async function wechsle(f) {
   wechselt = true;
   const alt = aktuell, neu = new Dienst(f, true), selbes = f.protokoll === alt.f.protokoll;
-  log(`Wechsel von ${alt.f.version} auf ${f.version} \u2026`);
+  melde(`Wechsel von ${alt.f.version} auf ${f.version}, das dauert gut eine Minute \u2026`);
   try {
     if (selbes) await alt.stop();
     else if (alt.proc?.connected) alt.proc.send("neben");
@@ -250,6 +260,7 @@ async function wechsle(f) {
     if (!await taugt(neu)) throw new Error("l\xE4uft nicht stabil");
     merk.vorige = alt.f.version;
     merk.aktuell = f.version;
+    merk.gesperrt = merk.gesperrt.filter((v) => v !== f.version);
     if (!selbes) {
       alt.haupt = false;
       neben.push(alt);
@@ -258,10 +269,11 @@ async function wechsle(f) {
     speichere();
     import_node_fs.default.copyFileSync(import_node_path.default.join(ordner(f.version), "frangor-start.js"), import_node_path.default.join(BASIS, "frangor-start.js"));
     raeumeAuf();
-    log(`Fassung ${f.version} l\xE4uft.`);
+    melde(`Fassung ${f.version} l\xE4uft.`);
+    return true;
   } catch (e) {
-    log(`Fassung ${f.version} taugt nicht (${e.message}), zur\xFCck zu ${alt.f.version}.`);
-    merk.gesperrt.push(f.version);
+    melde(`Fassung ${f.version} taugt nicht (${e.message}), zur\xFCck zu ${alt.f.version}.`);
+    merk.gesperrt = [.../* @__PURE__ */ new Set([...merk.gesperrt, f.version])];
     speichere();
     await neu.stop();
     if (selbes) {
@@ -271,6 +283,7 @@ async function wechsle(f) {
       aktuell = alt;
       if (alt.proc?.connected) alt.proc.send("haupt");
     }
+    return false;
   } finally {
     wechselt = false;
   }
@@ -302,41 +315,74 @@ function raeumeAuf() {
   const behalten = /* @__PURE__ */ new Set([merk.aktuell, merk.vorige, ...merk.neben.map((n) => n.version)]);
   for (const v of import_node_fs.default.readdirSync(VERSIONEN)) if (!behalten.has(v) && !v.endsWith(".neu")) import_node_fs.default.rmSync(ordner(v), { recursive: true, force: true });
 }
-var bereitliegt = null;
-var sucht = false;
-var letzterFehler = "";
-async function runde() {
-  if (sucht || wechselt) return;
-  sucht = true;
+async function schalteAlteAb() {
+  for (const n of merk.neben.filter((x) => x.bis < Date.now())) {
+    const d = neben.find((x) => x.f.version === n.version);
+    neben = neben.filter((x) => x !== d);
+    merk.neben = merk.neben.filter((x) => x !== n);
+    speichere();
+    log(`Alte Fassung ${n.version} wird abgeschaltet.`);
+    await d?.stop();
+  }
+}
+var antwort = null;
+var melde = (t) => {
+  log(t);
+  if (antwort) {
+    antwort.zeilen.push(t);
+    schreibe(ANTWORT, antwort);
+  }
+};
+async function auftrag() {
+  if (antwort || wechselt || !import_node_fs.default.existsSync(AUFTRAG)) return;
+  const a = liesJson(AUFTRAG);
+  import_node_fs.default.rmSync(AUFTRAG, { force: true });
+  if (typeof a?.id !== "string") return;
+  antwort = { id: a.id, zeilen: [], ende: null };
+  let gut = false;
   try {
-    for (const n of merk.neben.filter((x) => x.bis < Date.now())) {
-      const d = neben.find((x) => x.f.version === n.version);
-      neben = neben.filter((x) => x !== d);
-      merk.neben = merk.neben.filter((x) => x !== n);
-      speichere();
-      log(`Alte Fassung ${n.version} wird abgeschaltet.`);
-      await d?.stop();
+    melde("Suche auf GitHub nach einer neuen Fassung \u2026");
+    const f = await suche();
+    if (!f) {
+      melde(`Es l\xE4uft schon die neueste Fassung (${merk.aktuell}).`);
+      gut = true;
+    } else {
+      const partien = (await aktuell.lebt())?.partien ?? 0;
+      if (partien) melde(f.protokoll === aktuell.f.protokoll ? `Laufende Partien: ${partien}. Sie werden gesichert und gehen gleich weiter.` : `Laufende Partien: ${partien}. Sie laufen auf der alten Fassung zu Ende.`);
+      gut = await wechsle(f);
     }
-    if (konfig().aktualisieren === false) return;
-    const f = await suche().catch((e) => {
-      const m = e.message;
-      if (m !== letzterFehler) log("Suche nach neuer Fassung:", m);
-      letzterFehler = m;
-      return null;
-    });
-    if (f && bereitliegt?.f.version !== f.version) bereitliegt = { f, seit: Date.now() };
-    if (!bereitliegt) return;
-    const l = await aktuell.lebt();
-    if (l ? l.partien === 0 || Date.now() - bereitliegt.seit > Z.warten : aktuell.abstuerze.length > 2) {
-      const x = bereitliegt.f;
-      bereitliegt = null;
-      await wechsle(x);
+  } catch (e) {
+    melde(`Nicht aktualisiert: ${e.message}. Der Server l\xE4uft unver\xE4ndert weiter. Wurde die Fassung gerade erst hochgeladen, in 10 Minuten noch einmal versuchen.`);
+  }
+  antwort.ende = gut ? "gut" : "schlecht";
+  schreibe(ANTWORT, antwort);
+  antwort = null;
+}
+async function befehl() {
+  const id = (0, import_node_crypto.randomUUID)(), t = Date.now();
+  let gezeigt = 0, neues = t;
+  schreibe(AUFTRAG, { id });
+  for (; ; ) {
+    await new Promise((r) => setTimeout(r, 300));
+    const a = liesJson(ANTWORT), meine = a?.id === id ? a : null;
+    for (; meine && gezeigt < meine.zeilen.length; gezeigt++) {
+      console.log(meine.zeilen[gezeigt]);
+      neues = Date.now();
     }
-  } finally {
-    sucht = false;
+    if (meine?.ende) return meine.ende === "gut" ? 0 : 1;
+    if (!meine && Date.now() - t > 2e4) {
+      import_node_fs.default.rmSync(AUFTRAG, { force: true });
+      console.error("Der Server antwortet nicht. L\xE4uft er? Erst starten, dann noch einmal versuchen.");
+      return 1;
+    }
+    if (Date.now() - neues > 15 * 6e4) {
+      console.error("Seit 15 Minuten keine Antwort. Bitte im Protokoll des Servers nachsehen.");
+      return 1;
+    }
   }
 }
 async function main() {
+  if (args.includes("--aktualisieren")) process.exit(await befehl());
   import_node_fs.default.mkdirSync(VERSIONEN, { recursive: true });
   try {
     merk = JSON.parse(import_node_fs.default.readFileSync(STAND, "utf8"));
@@ -374,12 +420,14 @@ async function main() {
       void d.start();
     }
   }
+  import_node_fs.default.rmSync(AUFTRAG, { force: true });
   setInterval(() => {
-    void runde();
-  }, Z.suche);
-  setTimeout(() => {
-    void runde();
-  }, Math.min(15e3, Z.suche));
+    void auftrag();
+  }, 1e3);
+  void schalteAlteAb();
+  setInterval(() => {
+    void schalteAlteAb();
+  }, 36e5);
   setInterval(async () => {
     for (const d of [aktuell, ...neben]) if (d.bereit) {
       if (await d.lebt()) d.stumm = 0;

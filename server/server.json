@@ -1,5 +1,5 @@
 {
-  "version": "0.40.0-fc69db32",
+  "version": "0.40.0-e113c050",
   "protokoll": 5,
   "dateien": {
     "frangor-server.js": {
@@ -11,11 +11,11 @@
       "bytes": 14705317
     },
     "frangor-start.js": {
-      "sha256": "e4dd6bed6d283d51c1a8a03b1bc7c3f7dd0a07520d2d56cbef81b8ebf0558565",
-      "bytes": 16554
+      "sha256": "29008950ffd2d0208c6b0af2935c5948fd0b890c8f5809291bca9f8d55e77c8b",
+      "bytes": 18454
     },
     "version.json": {
-      "sha256": "5cf7d8b56b99881c43931a0a56e2bfbcfeb45416d84ce6b35a7de1934588f8a8",
+      "sha256": "9b4bb9449eb81e59c2d1acc00356c0acaeaf8a1908e183eab732e0106d62db76",
       "bytes": 44
     }
   }
