@@ -3781,7 +3781,6 @@ var require_websocket_server = __commonJS({
 // src/server/main.ts
 var import_node_fs5 = __toESM(require("node:fs"));
 var import_node_path5 = __toESM(require("node:path"));
-var import_node_child_process = require("node:child_process");
 
 // node_modules/ws/wrapper.mjs
 var import_stream = __toESM(require_stream(), 1);
@@ -4386,7 +4385,6 @@ function geoeffnet(jetzt = /* @__PURE__ */ new Date()) {
 // src/server/datenbank.ts
 var import_node_path2 = __toESM(require("node:path"));
 var import_node_fs2 = __toESM(require("node:fs"));
-var import_node_readline = __toESM(require("node:readline"));
 
 // src/net/online.ts
 var SUPABASE_URL = "https://gxrenecvhgnmihajdcyt.supabase.co";
@@ -4423,7 +4421,7 @@ async function spieler(token) {
   if (c && Date.now() - c.at < 6e4) return c.s;
   if (cache.size > 5e3) cache.clear();
   try {
-    const s = konfig.schluessel ? await rpc("fr_srv_player", { p_key: konfig.schluessel, p_token: token }) : await rpc("fr_whoami", { p_token: token });
+    const s = await rpc("fr_srv_player", { p_key: konfig.schluessel ?? "", p_token: token });
     if (!s?.username) return null;
     cache.set(token, { s, at: Date.now() });
     return s;
@@ -4449,7 +4447,6 @@ async function friendName(token, to) {
 async function melde(url, info) {
   try {
     if (konfig.schluessel) await rpc("fr_srv_announce", { p_key: konfig.schluessel, p_url: url, p_info: info });
-    else await rpc("fr_server_announce", { p_token: konfig.token ?? "", p_url: url, p_info: info });
   } catch (e) {
     log("Meldung an die Datenbank fehlgeschlagen:", e.message);
   }
@@ -4503,64 +4500,20 @@ async function meldeChat(von, ueber, zeilen) {
     return false;
   }
 }
-async function ask(q) {
-  const rl = import_node_readline.default.createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((res) => rl.question(q, (a) => {
-    rl.close();
-    res(a.trim());
-  }));
-}
 async function pruefeZugang() {
-  for (; ; ) {
-    if (konfig.schluessel) {
-      try {
-        await rpc("fr_srv_player", { p_key: konfig.schluessel, p_token: "" });
-      } catch (e) {
-        const m = e.message;
-        if (m === "not_authenticated") {
-          log("Server-Schl\xFCssel ist g\xFCltig.");
-          return;
-        }
-        if (m !== "not_server") {
-          log(`Server-Schl\xFCssel nicht pr\xFCfbar (${m}), es geht trotzdem los.`);
-          return;
-        }
-        log("Der Server-Schl\xFCssel ist ung\xFCltig.");
-        konfig.schluessel = void 0;
-      }
-    }
-    if (konfig.token) {
-      try {
-        const me = await rpc("fr_whoami", { p_token: konfig.token });
-        if (me.admin) {
-          log(`Angemeldet als ${me.username} (Admin).`);
-          return;
-        }
-        log(`Das Konto ${me.username} ist kein Admin.`);
-      } catch (e) {
-        log("Gespeicherte Anmeldung ung\xFCltig:", e.message);
-      }
-    }
-    if (!process.stdin.isTTY) {
-      log("Kein g\xFCltiger Zugang zur Datenbank. In frontier-server.json fehlt der Schl\xFCssel (\u201Eschluessel\u201C).");
-      return;
-    }
-    console.log("\nZugang zur Datenbank (wird gespeichert, nur beim ersten Mal n\xF6tig).");
-    console.log("Entweder den Server-Schl\xFCssel einf\xFCgen (beginnt mit frs_) oder den Benutzernamen deines Admin-Kontos eingeben.");
-    const u = await ask("Schl\xFCssel oder Benutzername: ");
-    if (u.startsWith("frs_")) {
-      konfig.schluessel = u;
-      speichereKonfig();
-      continue;
-    }
-    const p = await ask("Passwort: ");
-    try {
-      konfig.token = (await rpc("fr_login", { p_user: u, p_pass: p })).token;
-      speichereKonfig();
-    } catch (e) {
-      log("Anmeldung fehlgeschlagen:", e.message);
-      konfig.token = void 0;
-    }
+  if (!konfig.schluessel) {
+    log("Kein Zugang zur Datenbank. In frontier-server.json fehlt der Schl\xFCssel (\u201Eschluessel\u201C).");
+    return;
+  }
+  try {
+    await rpc("fr_srv_player", { p_key: konfig.schluessel, p_token: "" });
+  } catch (e) {
+    const m = e.message;
+    if (m === "not_authenticated") log("Server-Schl\xFCssel ist g\xFCltig.");
+    else if (m === "not_server") {
+      log("Der Server-Schl\xFCssel ist ung\xFCltig.");
+      konfig.schluessel = void 0;
+    } else log(`Server-Schl\xFCssel nicht pr\xFCfbar (${m}), es geht trotzdem los.`);
   }
 }
 
@@ -12188,7 +12141,6 @@ function webServer(st) {
 
 // src/server/main.ts
 var PORT = Number(argVal("--port") ?? 8787);
-var UNTIL = argVal("--until");
 var VERSION = (() => {
   try {
     return String(JSON.parse(import_node_fs5.default.readFileSync(import_node_path5.default.join(PROGRAMM, "version.json"), "utf8")).version);
@@ -12201,30 +12153,8 @@ for (const s of [process.stdout, process.stderr]) s.on("error", () => {
 process.on("uncaughtException", (e) => logFehler("unerwartet", e));
 process.on("unhandledRejection", (e) => logFehler("unerwartet", e));
 var publicUrl = null;
-var tunnel = null;
-function startTunnel() {
-  log("Starte Tunnel (cloudflared) \u2026");
-  tunnel = (0, import_node_child_process.spawn)("cloudflared", ["tunnel", "--no-autoupdate", "--url", `http://localhost:${argVal("--tunnel-port") ?? PORT}`], { stdio: ["ignore", "pipe", "pipe"] });
-  const onData = (buf) => {
-    const m = buf.toString().match(/https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/);
-    if (m && !publicUrl) {
-      publicUrl = m[0].replace("https://", "wss://");
-      log(`Tunnel steht: ${m[0]}`);
-      void announce();
-    }
-  };
-  tunnel.stdout?.on("data", onData);
-  tunnel.stderr?.on("data", onData);
-  tunnel.on("error", (e) => log("cloudflared konnte nicht starten:", e.message, "\u2013 ist es installiert? Oder in frontier-server.json eine feste \u201Eadresse\u201C eintragen."));
-  tunnel.on("exit", (code) => {
-    log(`Tunnel beendet (${code}). Neuer Versuch in 10 s \u2026`);
-    publicUrl = null;
-    tunnel = null;
-    setTimeout(startTunnel, 1e4);
-  });
-}
 var announce = async (url = publicUrl) => {
-  if (!neben) await melde(geoeffnet() ? url : null, { players: angemeldete(), lobbies: lobbies.size, games: laufende(), v: PROTOCOL_VERSION, until: UNTIL ?? (BETRIEB.bis || null), von: BETRIEB.von || null, hinweis: BETRIEB.hinweis });
+  if (!neben) await melde(geoeffnet() ? url : null, { players: angemeldete(), lobbies: lobbies.size, games: laufende(), v: PROTOCOL_VERSION, until: BETRIEB.bis || null, von: BETRIEB.von || null, hinweis: BETRIEB.hinweis });
 };
 var neben = hatArg("--neben");
 var stopping = false;
@@ -12240,8 +12170,6 @@ async function shutdown(reason, neustart = false, wartend2 = neustart) {
   }
   for (const c of clients.values()) send(c.ws, { t: "error", code: wartend2 ? "server_restart" : "server_stop" });
   if (!neustart) await Promise.race([announce(null), new Promise((r) => setTimeout(r, 4e3))]);
-  tunnel?.removeAllListeners("exit");
-  tunnel?.kill();
   setTimeout(() => process.exit(neustart ? 75 : 0), 200);
 }
 process.on("SIGINT", () => {
@@ -12286,10 +12214,9 @@ async function main() {
     log(`L\xE4uft auf Port ${PORT}. Beenden mit Strg+C.`);
     process.send?.("bereit");
   });
-  if (konfig.adresse || hatArg("--no-tunnel")) {
-    publicUrl = konfig.adresse ?? `ws://localhost:${argVal("--tunnel-port") ?? PORT}`;
-    void announce();
-  } else if (!neben) startTunnel();
+  if (!konfig.adresse) log("In frontier-server.json fehlt die \u201Eadresse\u201C. So ist der Server nur auf diesem Rechner erreichbar.");
+  publicUrl = konfig.adresse ?? `ws://localhost:${PORT}`;
+  void announce();
   setInterval(herzschlag, 2e4);
   setInterval(pflege, 1e3);
   setInterval(() => {
@@ -12302,10 +12229,6 @@ async function main() {
   setInterval(() => {
     if (!neben) void postRunde();
   }, 4e3);
-  if (UNTIL && /^\d{1,2}:\d{2}$/.test(UNTIL)) setInterval(() => {
-    const now = /* @__PURE__ */ new Date(), [h, mi] = UNTIL.split(":").map(Number);
-    if (now.getHours() > h || now.getHours() === h && now.getMinutes() >= mi) void shutdown(`Feierabend um ${UNTIL}`);
-  }, 3e4);
 }
 void main().catch((e) => {
   logFehler("Start", e);

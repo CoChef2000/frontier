@@ -91,7 +91,7 @@ var Dienst = class {
     this.bereit = false;
     this.stumm = 0;
     const weiter = args.filter((a, i) => !["--port", "--bewaehrung"].includes(a) && !["--port", "--bewaehrung"].includes(args[i - 1]));
-    const p = this.proc = (0, import_node_child_process.fork)(import_node_path.default.join(ordner(this.f.version), "frangor-server.js"), [...weiter, "--port", String(this.port), "--tunnel-port", String(PORT), "--nur-lokal", "--daten", BASIS, ...this.haupt ? [] : ["--neben"]], { stdio: ["inherit", "inherit", "inherit", "ipc"] });
+    const p = this.proc = (0, import_node_child_process.fork)(import_node_path.default.join(ordner(this.f.version), "frangor-server.js"), [...weiter, "--port", String(this.port), "--nur-lokal", "--daten", BASIS, ...this.haupt ? [] : ["--neben"]], { stdio: ["inherit", "inherit", "inherit", "ipc"] });
     return new Promise((ok) => {
       const zeit = setTimeout(() => ok(false), 9e4);
       p.on("message", (m) => {
@@ -401,7 +401,7 @@ async function main() {
   }
   const f = lies(ordner(merk.aktuell || "-"));
   if (!f) {
-    console.error("Keine lauff\xE4hige Serverfassung gefunden. Bitte alle Dateien aus Frangor-Server.zip in diesen Ordner legen.");
+    console.error("Keine lauff\xE4hige Serverfassung gefunden. Bitte einrichten.sh noch einmal ausf\xFChren.");
     process.exit(1);
   }
   log(`Server ${f.version}, Protokoll ${f.protokoll}`);
