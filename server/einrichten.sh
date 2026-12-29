@@ -140,6 +140,10 @@ if ! grep -q 'import /etc/caddy/frangor.caddy' /etc/caddy/Caddyfile; then
   printf '\nimport /etc/caddy/frangor.caddy\n' >> /etc/caddy/Caddyfile
 fi
 if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; fi
+# Protokoll des Servers höchstens 30 Tage aufheben: So steht es in der Datenschutzerklärung
+mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nMaxRetentionSec=30day\n' > /etc/systemd/journald.conf.d/frangor.conf
+systemctl restart systemd-journald
 systemctl daemon-reload
 systemctl enable --quiet frangor caddy
 SEIT=$(date '+%F %T')
