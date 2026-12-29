@@ -11380,10 +11380,12 @@ function setzeEinstellungen(l, roh) {
   verteileTeams(l);
 }
 function begrenze(l, c) {
-  if (!c.frei || l.schnell) return;
-  const karte = c.frei.includes(l.settings.map) ? l.settings.map : c.frei.find((k) => orte(k) > 0) ?? l.settings.map;
-  setzeEinstellungen(l, { ...l.settings, map: karte, teams: 0, regeln: {}, spread: "free" });
+  const darf = (w) => c.sonder?.[w] ?? !c.frei, teams = darf("teams"), regeln = darf("erweitert"), modi = darf("modi");
+  if (l.schnell || !c.frei && !c.nur && teams && regeln && modi) return;
+  const erlaubt2 = c.nur ?? c.frei, karte = !erlaubt2 || erlaubt2.includes(l.settings.map) ? l.settings.map : erlaubt2.find((k) => orte(k) > 0) ?? l.settings.map;
+  setzeEinstellungen(l, { ...l.settings, map: karte, teams: teams ? l.settings.teams : 0, regeln: regeln ? l.settings.regeln : {}, spread: modi ? l.settings.spread : "free" });
 }
+var gesperrteKarte = (c, l) => !!c.nur && !c.nur.includes(l.settings.map);
 var ausSzenario = (sz) => ({ map: sz.karte, victory: sz.sieg, regeln: sz.regeln, teams: 0 });
 function entferneSzenario(l) {
   l.szenario = null;
@@ -11485,6 +11487,7 @@ function tritBei(c, l) {
   if (l.rauswurf.has(c.name.toLowerCase())) return "kicked";
   if (l.game) return "running";
   if (l.members.length >= maxMembers(l)) return "full";
+  if (gesperrteKarte(c, l)) return "admin_karte";
   verlasse(c);
   dropInvites(l, c.name.toLowerCase());
   l.members.push(neuesMitglied(c));
@@ -11583,13 +11586,18 @@ function liste() {
   return l.slice(0, 60).map((x2) => ({ code: x2.code, host: x2.host, settings: x2.settings, spieler: x2.members.length, max: maxMembers(x2), laeuft: !!x2.game, schnell: x2.schnell, zuschauer: x2.settings.zuschauer }));
 }
 function schnellesSpiel(c, duell) {
-  const frei = [...lobbies.values()].filter((l2) => l2.schnell && !l2.game && l2.settings.mode === "duel" === duell && l2.members.length < maxMembers(l2) && !l2.members.some((m) => m.name === c.name)).sort((a, b) => b.members.length - a.members.length)[0];
+  const frei = [...lobbies.values()].filter((l2) => l2.schnell && !l2.game && l2.settings.mode === "duel" === duell && l2.members.length < maxMembers(l2) && !l2.members.some((m) => m.name === c.name) && !gesperrteKarte(c, l2)).sort((a, b) => b.members.length - a.members.length)[0];
   if (frei && !tritBei(c, frei)) {
     pruefeSchnell(frei);
     broadcastLobby(frei);
     return;
   }
-  const l = createLobby(c, { map: SCHNELL_KARTEN[Math.floor(Math.random() * SCHNELL_KARTEN.length)], bots: 24, victory: 0.7 }, duell ? { mode: "duel" } : { offen: true });
+  const karten = SCHNELL_KARTEN.filter((k) => !c.nur || c.nur.includes(k));
+  if (!karten.length) {
+    send(c.ws, { t: "error", code: "admin_karte" });
+    return;
+  }
+  const l = createLobby(c, { map: karten[Math.floor(Math.random() * karten.length)], bots: 24, victory: 0.7 }, duell ? { mode: "duel" } : { offen: true });
   l.schnell = true;
   broadcastLobby(l);
 }
@@ -11769,6 +11777,11 @@ async function fordere(c, msg) {
   const a = CLAN_ARTEN[art];
   const map = orte(karte) > 0 && (art === "duell" || !arena(karte)) ? karte : "europe";
   const l = createLobby(c, { map, bots: art === "offen" ? 12 : 0, skill: 1, victory: 0.8, spread: msg.spread === "fill" ? "fill" : "free", regeln: {} }, { mode: a.mode, teams: a.teams, offen: false });
+  if (gesperrteKarte(c, l)) {
+    verlasse(c);
+    send(c.ws, { t: "error", code: "admin_karte" });
+    return;
+  }
   l.clan = { id: clan.id, art };
   broadcastLobby(l);
   try {
@@ -11918,6 +11931,8 @@ async function eingriff(st, s, b) {
           continue;
         }
         c.frei = neu.frei ?? null;
+        c.sonder = neu.sonder ?? null;
+        c.nur = neu.nur ?? null;
         c.admin = neu.admin;
         send(c.ws, { t: "neu" });
       }
@@ -12116,6 +12131,8 @@ async function hallo(c, msg) {
   c.token = String(msg.token ?? "");
   c.admin = s.admin;
   c.frei = s.frei ?? null;
+  c.sonder = s.sonder ?? null;
+  c.nur = s.nur ?? null;
   c.farbe = farbe(msg.farbe);
   if (s.stumm) chatKonto(c.name).stummBis = Math.max(chatKonto(c.name).stummBis, Date.parse(s.stumm) || 0);
   send(c.ws, { t: "welcome", name: c.name, invites: true, funktionen: funktionen(), hinweis: BETRIEB.hinweis, wertung: s.wertung ?? null });
@@ -12145,9 +12162,16 @@ async function onMessage(c, raw) {
   const name = c.name, l = c.lobby ? lobbies.get(c.lobby) : void 0, m = member(l, c), chef = !!l && !!m && l.host === name;
   const ziel = () => lobbies.get(String(msg.code ?? "").toUpperCase().trim());
   switch (msg.t) {
-    case "create":
-      broadcastLobby(createLobby(c, msg.settings));
+    case "create": {
+      const neu = createLobby(c, msg.settings);
+      if (gesperrteKarte(c, neu)) {
+        verlasse(c);
+        fehler(c, "admin_karte");
+        break;
+      }
+      broadcastLobby(neu);
       break;
+    }
     case "schnell":
       if (BETRIEB.schnell && !l?.game) schnellesSpiel(c, msg.duell === true);
       break;
@@ -12243,8 +12267,8 @@ async function onMessage(c, raw) {
         break;
       }
       if (msg.sz !== null) c.letztesSzenario = Date.now();
-      if (c.frei && msg.sz !== null) {
-        fehler(c, "nur_vollversion");
+      if (!(c.sonder?.szenario ?? !c.frei) && msg.sz !== null) {
+        fehler(c, c.sonder?.szenario === false ? "admin_gesperrt" : "nur_vollversion");
         break;
       }
       const f = setzeSzenario2(l, msg.sz ?? null);
@@ -12262,6 +12286,13 @@ async function onMessage(c, raw) {
       if (istDuell(l) && l.members.length !== 2) break;
       if (!darfStarten()) {
         fehler(c, "too_many_matches");
+        break;
+      }
+      if (l.members.some((x2) => {
+        const k = clients.get(x2.ws);
+        return k && gesperrteKarte(k, l);
+      })) {
+        fehler(c, "admin_karte");
         break;
       }
       dropInvites(l);
