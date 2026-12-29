@@ -4023,6 +4023,7 @@ function pruefeEinstellungen(roh, old, orte2, arena2) {
     chat: wahr(s.chat, old.chat)
   };
 }
+var CLAN_ARTEN = { duell: { mode: "duel", teams: 0 }, zwei: { mode: "lobby", teams: 2 }, drei: { mode: "lobby", teams: 3 }, offen: { mode: "lobby", teams: 0 } };
 var RUFE = ["Hallo zusammen!", "Viel Gl\xFCck!", "Gut gespielt!", "Danke!", "Ja", "Nein", "Greif an!", "Hilf mir, bitte!", "Zieh dich zur\xFCck!", "Wollen wir uns verb\xFCnden?", "Ich bin gleich zur\xFCck.", "Vorsicht!"];
 var CHAT_LAENGE = 200;
 var INVITE_MS = 3 * 6e4;
@@ -4220,7 +4221,7 @@ function saeubern(t, laenge = 200) {
   if (buchstaben.length > 12 && gross.length > buchstaben.length * 0.7) s = s.toLowerCase().replace(new RegExp("^\\P{L}*\\p{L}", "u"), (c) => c.toUpperCase());
   return s;
 }
-var nein = (grund, text2) => ({ art: "nein", text: text2, grund, punkte: PUNKTE[grund] });
+var nein = (grund2, text2) => ({ art: "nein", text: text2, grund: grund2, punkte: PUNKTE[grund2] });
 var zusammengezogen = (t) => t.replace(/(?<![\p{L}\d])(?:[\p{L}\d@$!*][\s._\-,/\\'"*~|:;]+){2,}[\p{L}\d@$!*]+(?![\p{L}\d])/gu, (s) => s.replace(/[\s._\-,/\\'"~|:;]+/g, ""));
 function pruefeNachricht(roh, davor = "") {
   const text2 = saeubern(roh);
@@ -4580,10 +4581,10 @@ async function sendeErgebnisse() {
     sendet = false;
   }
 }
-function zurSeite(id, grund, e) {
+function zurSeite(id, grund2, e) {
   try {
     if (e) {
-      schreibe(import_node_path2.default.join(FEHLERHAFT, `${id}.json`), JSON.stringify({ ...e, grund }), true);
+      schreibe(import_node_path2.default.join(FEHLERHAFT, `${id}.json`), JSON.stringify({ ...e, grund: grund2 }), true);
       import_node_fs2.default.rmSync(ergebnisDatei(id), { force: true });
     } else {
       import_node_fs2.default.mkdirSync(FEHLERHAFT, { recursive: true });
@@ -4591,7 +4592,7 @@ function zurSeite(id, grund, e) {
     }
     ungesichert.delete(id);
     abgelehnt.delete(id);
-    logFehler("Ergebnis", `${id} l\xE4sst sich nicht melden (${grund}) und liegt jetzt unter ergebnisse/fehlerhaft/.`);
+    logFehler("Ergebnis", `${id} l\xE4sst sich nicht melden (${grund2}) und liegt jetzt unter ergebnisse/fehlerhaft/.`);
   } catch (f) {
     logFehler("Ergebnis zur Seite legen", f);
   }
@@ -4610,8 +4611,8 @@ function ergebnisStand() {
   }
   return { offen: offen.size, aeltestes, fehlerhaft: dateien(FEHLERHAFT).length, letzte: letzteMeldung };
 }
-function meldeStumm(name, minuten, grund) {
-  if (konfig.schluessel) rpc("fr_srv_mute", { p_key: konfig.schluessel, p_user: name, p_minutes: minuten, p_grund: grund }).then(vergissSpieler, (e) => log("Stummschaltung nicht gespeichert:", e.message));
+function meldeStumm(name, minuten, grund2) {
+  if (konfig.schluessel) rpc("fr_srv_mute", { p_key: konfig.schluessel, p_user: name, p_minutes: minuten, p_grund: grund2 }).then(vergissSpieler, (e) => log("Stummschaltung nicht gespeichert:", e.message));
 }
 async function meldeChat(von, ueber, zeilen) {
   if (!konfig.schluessel) return false;
@@ -8792,12 +8793,12 @@ for (const L of [0.38, 0.47, 0.56, 0.66, 0.76]) for (const C of [0.08, 0.13, 0.1
 var UMGEBUNG = [[74, 122, 140], [150, 150, 95], [152, 152, 152]];
 function verteileFarben(mensch, orte2, blind = false, dX2 = (d) => d) {
   const vorrat = VORRAT.map((c) => ({ c, w: wirkung(c, blind) })), ich = (typeof mensch[0] === "number" ? [mensch] : mensch).map((c) => wirkung(c, blind)), um = UMGEBUNG.map((c) => wirkung(c, blind));
-  const grund = vorrat.map((v) => Math.min(...ich.map((w) => abstandVon(v.w, w) * 0.65), ...um.map((u) => abstandVon(v.w, u) * 1.6)));
+  const grund2 = vorrat.map((v) => Math.min(...ich.map((w) => abstandVon(v.w, w) * 0.65), ...um.map((u) => abstandVon(v.w, u) * 1.6)));
   const weite = Math.max(1, ...orte2.map((o) => Math.hypot(dX2(o.x - orte2[0].x), o.y - orte2[0].y))) / 3, wahl2 = [];
   for (const [k, o] of orte2.entries()) {
     let best = 0, wert = -1;
     for (let i2 = 0; i2 < vorrat.length; i2++) {
-      let d = grund[i2];
+      let d = grund2[i2];
       for (let j = 0; j < k && d > wert; j++) d = Math.min(d, abstandVon(vorrat[i2].w, vorrat[wahl2[j]].w) * Math.min(1.7, 0.75 + Math.hypot(dX2(o.x - orte2[j].x), o.y - orte2[j].y) / weite));
       if (d > wert) {
         wert = d;
@@ -11154,12 +11155,12 @@ function gibAuf(l, m) {
 function werte(l) {
   const g = l.game, land = g.totalLand || 1;
   const players = l.members.map((m) => ({ name: m.name, won: !m.aufgegeben && !m.bot && g.hasWon(m.pid), share: Math.round((g.players[m.pid]?.territory ?? 0) / land * 1e3) / 10, ...m.aufgegeben ? { aufgegeben: true } : {} }));
-  const grund = l.szenario ? "szenario" : Object.keys(l.settings.regeln).length ? "regeln" : l.members.length < 2 ? "allein" : g.tick <= 600 ? "kurz" : istDuell(l) && !players.some((p) => p.won) ? "ohne_sieger" : void 0;
-  l.ergebnis = { map: l.settings.map, duel: l.settings.mode === "duel", seconds: Math.round(g.tick / 10), players, gemeldet: true, wertung: grund ? "ungewertet" : "vorgemerkt", ...grund ? { grund } : {} };
-  if (!grund) meldeErgebnis(l.match, l.ergebnis);
+  const grund2 = l.szenario ? "szenario" : Object.keys(l.settings.regeln).length ? "regeln" : l.members.length < 2 ? "allein" : g.tick <= 600 ? "kurz" : istDuell(l) && !players.some((p) => p.won) ? "ohne_sieger" : void 0;
+  l.ergebnis = { map: l.settings.map, duel: l.settings.mode === "duel", seconds: Math.round(g.tick / 10), players, gemeldet: true, wertung: grund2 ? "ungewertet" : "vorgemerkt", ...grund2 ? { grund: grund2 } : {} };
+  if (!grund2) meldeErgebnis(l.match, l.ergebnis);
   anAlle(l, { t: "ende", ...l.ergebnis });
   vergiss(l);
-  log(`Lobby ${l.code}: entschieden, Sieg: ${players.filter((p) => p.won).map((p) => p.name).join(", ") || "ein Bot"}${grund ? ` (ungewertet: ${grund})` : ""}.`);
+  log(`Lobby ${l.code}: entschieden, Sieg: ${players.filter((p) => p.won).map((p) => p.name).join(", ") || "ein Bot"}${grund2 ? ` (ungewertet: ${grund2})` : ""}.`);
 }
 beiBestaetigung((id, punkte) => {
   for (const l of lobbies.values()) if (l.match === id && l.ergebnis) {
@@ -11381,7 +11382,7 @@ function setzeEinstellungen(l, roh) {
 function begrenze(l, c) {
   if (!c.frei || l.schnell) return;
   const karte = c.frei.includes(l.settings.map) ? l.settings.map : c.frei.find((k) => orte(k) > 0) ?? l.settings.map;
-  setzeEinstellungen(l, { ...l.settings, map: karte, teams: 0, regeln: {} });
+  setzeEinstellungen(l, { ...l.settings, map: karte, teams: 0, regeln: {}, spread: "free" });
 }
 var ausSzenario = (sz) => ({ map: sz.karte, victory: sz.sieg, regeln: sz.regeln, teams: 0 });
 function entferneSzenario(l) {
@@ -11675,6 +11676,119 @@ async function steamKauf(token, ticket) {
   return null;
 }
 
+// src/server/clan.ts
+var MERKEN = 15e3;
+var eigen = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+var srv = (fn, c, mehr = {}) => rpc(fn, { p_key: konfig.schluessel ?? "", p_token: c.token, ...mehr });
+function grund(e) {
+  if (e instanceof RpcFehler) {
+    if (e.status === 404) return "clan_aus";
+    if (e.message === "not_authenticated") return e.message;
+  } else if (e instanceof Error && /^(nur_|clan_|kein_clan|schon_im_clan)/.test(e.message)) return e.message;
+  logFehler("Clan", e);
+  return "clan_stoerung";
+}
+async function clanVon(c, frisch = false) {
+  if (frisch || !c.clan || Date.now() - (c.clanAt ?? 0) > MERKEN) {
+    c.clan = await srv("fr_srv_clan", c);
+    c.clanAt = Date.now();
+  }
+  return c.clan;
+}
+var nein2 = (c, grund2, mehr = {}) => send(c.ws, { t: "clan_nein", grund: grund2, ...mehr });
+async function speichereClan(c, msg) {
+  const k = msg.clan && typeof msg.clan === "object" ? msg.clan : {}, text2 = (v, n) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+  const name = text2(k.name, 24), kuerzel = text2(k.kuerzel, 5).toUpperCase(), ueber = text2(k.text, 200);
+  if (!/^[\p{L}\d][\p{L}\d .'_-]{1,22}[\p{L}\d.]$/u.test(name) || !/^[A-Z0-9]{2,5}$/.test(kuerzel)) {
+    nein2(c, "clan_name");
+    return;
+  }
+  if ([name, kuerzel, `${kuerzel} ${name}`].some((t) => pruefeNachricht(t).art !== "ok") || ueber && pruefeNachricht(ueber).art !== "ok") {
+    nein2(c, "clan_unpassend");
+    return;
+  }
+  try {
+    await srv("fr_srv_clan_speichern", c, { p_neu: msg.neu === true, p_clan: { name, kuerzel, text: ueber, offen: k.offen === true } });
+    c.clan = void 0;
+    log(`Clan \u201E${name}\u201C ${msg.neu === true ? "gegr\xFCndet" : "ge\xE4ndert"} von ${c.name}.`);
+    send(c.ws, { t: "clan_ok" });
+  } catch (e) {
+    nein2(c, grund(e));
+  }
+}
+async function verteile2(c, art, text2) {
+  const r = await srv("fr_srv_clan_chat", c, { p_art: art, p_text: text2 });
+  const msg = { t: "clan_chat", zeile: { id: r.id, von: c.name, art, text: text2, at: r.at } };
+  for (const n of r.an ?? []) for (const ws of socketsOf(n)) send(ws, msg);
+}
+async function clanChat(c, roh) {
+  if (!BETRIEB.chat) {
+    nein2(c, "aus");
+    return;
+  }
+  const k = chatKonto(c.name), u = k.nachricht([...roh.slice(0, 1e3)].slice(0, CHAT_LAENGE).join(""), Date.now());
+  if (u.art === "nein") {
+    if (u.sperre) {
+      log(`Chat: ${c.name} ist ${u.sperre} Minuten stumm (${u.grund}).`);
+      meldeStumm(c.name, u.sperre, u.grund ?? "");
+    }
+    if (u.text || u.ablehnung) nein2(c, u.ablehnung ?? "spam", u.ablehnung === "stumm" || u.sperre ? { bis: k.stummBis } : {});
+    return;
+  }
+  try {
+    await verteile2(c, "text", u.text);
+  } catch (e) {
+    nein2(c, grund(e));
+  }
+}
+async function fordere(c, msg) {
+  const art = String(msg.art), karte = String(msg.map ?? "");
+  if (!eigen(CLAN_ARTEN, art)) return;
+  const jetzt = c.lobby ? lobbies.get(c.lobby) : void 0;
+  if (jetzt?.game) {
+    nein2(c, "clan_partie");
+    return;
+  }
+  if (Date.now() - c.lastInvite < 3e3) {
+    nein2(c, "schnell");
+    return;
+  }
+  c.lastInvite = Date.now();
+  let clan;
+  try {
+    clan = await clanVon(c, true);
+  } catch (e) {
+    nein2(c, grund(e));
+    return;
+  }
+  if (clients.get(c.ws) !== c) return;
+  if (!clan) {
+    nein2(c, "kein_clan");
+    return;
+  }
+  const a = CLAN_ARTEN[art];
+  const map = orte(karte) > 0 && (art === "duell" || !arena(karte)) ? karte : "europe";
+  const l = createLobby(c, { map, bots: art === "offen" ? 12 : 0, skill: 1, victory: 0.8, spread: msg.spread === "fill" ? "fill" : "free", regeln: {} }, { mode: a.mode, teams: a.teams, offen: false });
+  l.clan = { id: clan.id, art };
+  broadcastLobby(l);
+  try {
+    await verteile2(c, art, "");
+  } catch (e) {
+    logFehler("Clan-Hinweis", e);
+  }
+}
+async function clanListe(c) {
+  let clan;
+  try {
+    clan = await clanVon(c);
+  } catch (e) {
+    nein2(c, grund(e));
+    return;
+  }
+  const liste2 = clan ? [...lobbies.values()].filter((l) => l.clan?.id === clan.id && l.members.length).map((l) => ({ code: l.code, host: l.host, art: l.clan.art, map: l.settings.map, spieler: l.members.map((m) => m.name), max: maxMembers(l), laeuft: !!l.game, zuschauer: l.settings.zuschauer })) : [];
+  send(c.ws, { t: "clan_liste", liste: liste2 });
+}
+
 // src/server/verwaltung.ts
 var import_node_http = __toESM(require("node:http"));
 var import_node_crypto2 = require("node:crypto");
@@ -11943,7 +12057,7 @@ function herzschlag() {
     c.ws.ping();
   }
 }
-var funktionen = () => ({ offen: BETRIEB.offeneLobbys, schnell: BETRIEB.schnell, chat: BETRIEB.chat, zuschauer: BETRIEB.zuschauer, max: Math.min(MAX_HUMANS, BETRIEB.maxMenschen) });
+var funktionen = () => ({ offen: BETRIEB.offeneLobbys, schnell: BETRIEB.schnell, chat: BETRIEB.chat, zuschauer: BETRIEB.zuschauer, max: Math.min(MAX_HUMANS, BETRIEB.maxMenschen), clan: true });
 function sagHinweis() {
   for (const c of clients.values()) if (c.name) send(c.ws, { t: "hinweis", text: BETRIEB.hinweis, funktionen: funktionen() });
 }
@@ -12222,6 +12336,27 @@ async function onMessage(c, raw) {
       send(c.ws, { t: "kauf", ok: !f, code: f });
       break;
     }
+    // Clans: Mitglieder und Anfragen gehen direkt über die Datenbank, hier nur, was geprüft oder verteilt werden muss
+    case "clan_liste":
+      if (Date.now() - c.letzteListe >= 900) {
+        c.letzteListe = Date.now();
+        await clanListe(c);
+      }
+      break;
+    case "clan_chat":
+      await clanChat(c, String(msg.text ?? ""));
+      break;
+    case "clan_fordern":
+      await fordere(c, msg);
+      break;
+    case "clan_speichern":
+      if (Date.now() - c.lastInvite < 2e3) {
+        send(c.ws, { t: "clan_nein", grund: "schnell" });
+        break;
+      }
+      c.lastInvite = Date.now();
+      await speichereClan(c, msg);
+      break;
     case "melden": {
       const wen = String(msg.name ?? "").slice(0, 32), k = chatKonto(name);
       const zeilen = l?.chat.filter((z) => Date.now() - z.z < 15 * 6e4 && z.fuer.has(name)).slice(-30).map(({ n, t, an, z }) => ({ n, t, an, z })) ?? [];
@@ -12258,13 +12393,13 @@ function verteileText(l, m, an, msg) {
 }
 var alleDa = (l) => new Set([...l.members.filter((x2) => x2.ws), ...l.zuschauer].map((x2) => x2.name));
 function chat(c, l, m, an, roh) {
-  const nein2 = (grund, mehr = {}) => send(c.ws, { t: "chat_nein", grund, ...mehr });
+  const nein3 = (grund2, mehr = {}) => send(c.ws, { t: "chat_nein", grund: grund2, ...mehr });
   if (!BETRIEB.chat || !l.settings.chat) {
-    nein2("aus");
+    nein3("aus");
     return;
   }
   if (l.game && !l.overAt && (!m || m.aufgegeben)) {
-    nein2("zuschauer");
+    nein3("zuschauer");
     return;
   }
   const k = chatKonto(c.name), u = k.nachricht([...roh.slice(0, 1e3)].slice(0, CHAT_LAENGE).join(""), Date.now());
@@ -12273,7 +12408,7 @@ function chat(c, l, m, an, roh) {
       log(`Chat: ${c.name} ist ${u.sperre} Minuten stumm (${u.grund}).`);
       meldeStumm(c.name, u.sperre, u.grund ?? "");
     }
-    if (u.text || u.ablehnung) nein2(u.ablehnung ?? "spam", u.ablehnung === "stumm" || u.sperre ? { bis: k.stummBis } : {});
+    if (u.text || u.ablehnung) nein3(u.ablehnung ?? "spam", u.ablehnung === "stumm" || u.sperre ? { bis: k.stummBis } : {});
     return;
   }
   const msg = { t: "chat", von: c.name, text: u.text, an, zuschauer: !m };
@@ -12351,7 +12486,7 @@ function brief(m, von) {
 }
 var sauber = (a) => /^[^\s@<>",;:\\()[\]]+@[A-Za-z0-9.-]+$/.test(a);
 function verschicke(p, mails, fertig, sicher = true) {
-  return new Promise((ok, nein2) => {
+  return new Promise((ok, nein3) => {
     let s, puffer = "", warten = null;
     const zeilen = [];
     const daten = (d) => {
@@ -12372,7 +12507,7 @@ function verschicke(p, mails, fertig, sicher = true) {
     const an = (x2) => {
       s = x2;
       x2.on("data", daten);
-      x2.on("error", nein2);
+      x2.on("error", nein3);
       x2.setTimeout(2e4, () => x2.destroy(new Error("Postfach antwortet nicht")));
     };
     const antwort = () => new Promise((r) => {
@@ -12419,7 +12554,7 @@ function verschicke(p, mails, fertig, sicher = true) {
     an(sicher && p.port === 465 ? import_node_tls.default.connect({ host: p.host, port: p.port, servername: p.host }) : import_node_net.default.connect(p.port, p.host));
     ablauf().then(ok, (e) => {
       s.destroy();
-      nein2(e);
+      nein3(e);
     });
   });
 }
